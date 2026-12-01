@@ -13,14 +13,20 @@ import json
 from pathlib import Path
 
 
-def read_graph(path: Path) -> tuple[dict, dict[int, dict], dict[int, list[dict]]]:
-    data = json.loads(path.read_text())
+def _graph_data(path: Path) -> dict:
+    with path.open(encoding="utf-8") as stream:
+        data = json.load(stream)
     if (not isinstance(data, dict) or not isinstance(data.get("version"), int)
             or not isinstance(data.get("nodes"), list)
             or not isinstance(data.get("edges"), list)
             or not isinstance(data.get("fileTable"), list)):
         raise ValueError("unsupported slang-netlist JSON schema")
+    return data
+
+
+def _validated_nodes(data: dict, *, inventory_only: bool = False) -> tuple[dict, set[str]]:
     nodes = {}
+    overlaps: set[str] = set()
     # slang-netlist v0.12 splits packed ports into distinct bit intervals
     # (e.g. awready[0] and awready[1]) and can emit multiple graph nodes
     # for the *same* bit/port where separate procedural edges exist. Keep
@@ -54,16 +60,52 @@ def read_graph(path: Path) -> tuple[dict, dict[int, dict], dict[int, list[dict]]
                 same = sorted(prev) == sorted(bounds)
                 overlap = max(min(prev), min(bounds)) <= min(max(prev), max(bounds))
                 if overlap and not same:
-                    raise ValueError(f"{port_path}: overlapping elaborated port slices")
+                    if not inventory_only:
+                        raise ValueError(f"{port_path}: overlapping elaborated port slices")
+                    overlaps.add(port_path)
             port_paths[port_path].append(node)
         nodes[node["id"]] = node
-    adjacency = {n: [] for n in nodes}
+    return nodes, overlaps
+
+
+def _validated_edges(data: dict, nodes: dict[int, dict]):
     for edge in data["edges"]:
-        if not isinstance(edge, dict) or edge.get("source") not in nodes or edge.get("target") not in nodes:
+        if (not isinstance(edge, dict)
+                or type(edge.get("source")) is not int or type(edge.get("target")) is not int
+                or edge["source"] not in nodes or edge["target"] not in nodes):
             raise ValueError("dangling netlist dependency edge")
+        yield edge
+
+
+def read_graph(path: Path) -> tuple[dict, dict[int, dict], dict[int, list[dict]]]:
+    data = _graph_data(path)
+    nodes, _ = _validated_nodes(data)
+    adjacency = {n: [] for n in nodes}
+    for edge in _validated_edges(data, nodes):
         if not edge.get("disabled", False):
             adjacency[edge["source"]].append(edge)
     return data, nodes, adjacency
+
+
+def read_port_inventory_v4(path: Path) -> dict:
+    """Report raw v4 Port records, not validated bit partitions or connections.
+
+    The full-chip producer can emit partially overlapping slices for one
+    port. Keep their distinct node identities and disclose overlapping paths.
+    The strict graph reader still refuses these slices for connectivity proof.
+    """
+    data = _graph_data(path)
+    if data["version"] != 4:
+        raise ValueError("port inventory requires native slang-netlist schema v4")
+    nodes, overlaps = _validated_nodes(data, inventory_only=True)
+    edge_count = sum(1 for _ in _validated_edges(data, nodes))
+    return {
+        "native_netlist_schema_version": 4,
+        "graph_nodes": len(nodes),
+        "graph_edges": edge_count,
+        "overlapping_port_slice_paths": sorted(overlaps),
+        "ports": enumerate_ports(nodes),
+    }
 
 
 def locate(node: dict, file_table: list[str]) -> dict | None:

@@ -97,6 +97,29 @@ class SlangDependencyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid elaborated port bounds"):
             signal_paths.read_graph(self.file)
 
+    def test_v4_inventory_preserves_overlaps_but_proof_still_refuses(self):
+        data = graph()
+        data["version"] = 4
+        data["nodes"][0]["bounds"] = [7, 0]
+        data["nodes"].append(dict(data["nodes"][0], id=99, bounds=[3, 0]))
+        self.file.write_text(json.dumps(data))
+        inventory = signal_paths.read_port_inventory_v4(self.file)
+        self.assertEqual(inventory["native_netlist_schema_version"], 4)
+        self.assertEqual(inventory["overlapping_port_slice_paths"], ["soc.u0.awvalid"])
+        records = [p for p in inventory["ports"] if p["path"] == "soc.u0.awvalid"]
+        self.assertEqual({(p["id"], tuple(p["bounds"])) for p in records},
+                         {(1, (7, 0)), (99, (3, 0))})
+        with self.assertRaisesRegex(ValueError, "overlapping elaborated port slices"):
+            signal_paths.read_graph(self.file)
+        data["edges"][0]["target"] = 200
+        self.file.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "dangling"):
+            signal_paths.read_port_inventory_v4(self.file)
+        data["version"] = 3
+        self.file.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "requires native slang-netlist schema v4"):
+            signal_paths.read_port_inventory_v4(self.file)
+
     def test_fails_unknown_port_or_dangling_edges(self):
         with self.assertRaisesRegex(ValueError, "unknown elaborated port"):
             signal_paths.trace(self.file, "unknown.signal", "soc.u1.awvalid")
