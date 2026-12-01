@@ -87,6 +87,44 @@ def read_graph(path: Path) -> tuple[dict, dict[int, dict], dict[int, list[dict]]
     return data, nodes, adjacency
 
 
+def read_direct_port_evidence_v4(path: Path, endpoints: set[str]) -> tuple[dict, dict, list[str]]:
+    """Validate the original graph, then project only direct selected edges.
+
+    Ambiguous slices anywhere on a declared endpoint prevent proof. Other
+    paths are disclosed but are not used as transitive evidence. Legacy graph
+    readers remain strict across the entire graph.
+    """
+    data = _graph_data(path)
+    if data["version"] != 4:
+        raise ValueError("direct port evidence requires native slang-netlist schema v4")
+    if not endpoints:
+        raise ValueError("direct port evidence needs declared endpoints")
+    nodes, overlaps = _validated_nodes(data, inventory_only=True)
+    if ambiguous := sorted(overlaps & endpoints):
+        raise ValueError(f"overlapping elaborated port slices at contract endpoint: {ambiguous[0]}")
+    ports: dict[str, list[dict]] = {}
+    endpoint_ids = set()
+    for node in nodes.values():
+        if node.get("kind") == "Port" and node["path"] in endpoints:
+            ports.setdefault(node["path"], []).append(node)
+            endpoint_ids.add(node["id"])
+    adjacency: dict[int, list[dict]] = {i: [] for i in endpoint_ids}
+    for edge in _validated_edges(data, nodes):
+        if edge["source"] in endpoint_ids and edge["target"] in endpoint_ids:
+            if type(edge.get("disabled", False)) is not bool:
+                raise ValueError("invalid direct edge disabled flag")
+            if not edge.get("disabled", False):
+                if nodes[edge["source"]]["direction"] == "Out" and nodes[edge["target"]]["direction"] == "In":
+                    bounds = edge.get("bounds")
+                    source = nodes[edge["source"]]["bounds"]
+                    if (not isinstance(bounds, list) or len(bounds) != 2
+                            or any(type(bit) is not int for bit in bounds)
+                            or min(bounds) < min(source) or max(bounds) > max(source)):
+                        raise ValueError("direct edge outside source port bit bounds")
+                adjacency[edge["source"]].append(edge)
+    return ports, adjacency, sorted(overlaps)
+
+
 def read_port_inventory_v4(path: Path) -> dict:
     """Report raw v4 Port records, not validated bit partitions or connections.
 
