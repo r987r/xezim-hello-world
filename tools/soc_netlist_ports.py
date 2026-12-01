@@ -18,7 +18,7 @@ from pathlib import Path
 import re
 
 from real_netlist_contract import Link, _prove_link, ConnectivityEvidenceError
-from signal_paths import read_graph, enumerate_ports
+from signal_paths import read_graph, enumerate_ports, read_direct_port_evidence_v4
 from selected_rtl_provenance import selected
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,7 +26,7 @@ HEXDIGEST = re.compile(r"[0-9a-f]{64}\Z")
 
 
 def _strict_links(contract: dict) -> list[Link]:
-    if not isinstance(contract, dict) or contract.get("schema_version") != 1:
+    if not isinstance(contract, dict) or contract.get("schema_version") not in (1, 2):
         raise ConnectivityEvidenceError("invalid SoC direct-port contract schema")
     declarations = contract.get("links")
     if not isinstance(declarations, list) or not declarations or len(declarations) > 2000:
@@ -61,8 +61,8 @@ def audit(root: Path, profile: str, *, netlist: Path, meta: Path,
     if selection["top"] not in ("full_chip_tb", "full_chip_dma_tb"):
         raise ConnectivityEvidenceError("SoC direct port proof requires full-chip selected top")
     metadata = json.loads(meta.read_text())
-    data = netlist.read_bytes()
-    actual = hashlib.sha256(data).hexdigest()
+    with netlist.open("rb") as stream:
+        actual = hashlib.file_digest(stream, "sha256").hexdigest()
     if (metadata.get("profile") != profile
             or metadata.get("top") != selection["top"]
             or metadata.get("mode") != "netlist"
@@ -79,15 +79,31 @@ def audit(root: Path, profile: str, *, netlist: Path, meta: Path,
             or spec.get("filelist_sha256") != selection["filelist_sha256"]):
         raise ConnectivityEvidenceError("SoC port contract does not bind exact compiled variant")
     declarations = _strict_links(spec)
-    _, nodes, directed = read_graph(netlist)
-    ports = {}
-    for port in enumerate_ports(nodes):
-        ports.setdefault(port["path"], []).append(port)
+    boundary = {}
+    if spec["schema_version"] == 2:
+        hardware_top = spec.get("elaborated_top")
+        if (hardware_top != "soc_top"
+                or metadata.get("elaborated_top") != hardware_top
+                or metadata.get("selected_simulation_top") != selection["top"]
+                or metadata.get("hardware_only_elaboration") is not True
+                or any(not path.startswith(hardware_top + ".")
+                       for link in declarations for path in (link.source, link.destination))):
+            raise ConnectivityEvidenceError("SoC port contract does not bind hardware elaboration top")
+        endpoints = {path for link in declarations for path in (link.source, link.destination)}
+        ports, directed, overlaps = read_direct_port_evidence_v4(netlist, endpoints)
+        boundary = {"elaborated_top": hardware_top, "selected_simulation_top": selection["top"],
+                    "unrelated_overlapping_port_slice_paths": overlaps}
+    else:
+        _, nodes, directed = read_graph(netlist)
+        ports = {}
+        for port in enumerate_ports(nodes):
+            ports.setdefault(port["path"], []).append(port)
     proofs = [_prove_link(link, ports, directed) for link in declarations]
     return {
         "schema_version": 1,
         "profile": profile,
         "top": selection["top"],
+        **boundary,
         "selected_plan_sha256": selection["plan_sha256"],
         "selected_filelist_sha256": selection["filelist_sha256"],
         "netlist_sha256": actual,

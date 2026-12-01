@@ -9,6 +9,7 @@ on:
       - 'tools/selected_rtl_provenance.py'
       - 'tools/signal_paths.py'
       - 'config/regression.yaml'
+      - 'config/chip-boot-direct-port-contract.json'
       - 'gen/chip/**'
       - 'gen/supernoc/**'
       - 'tools/real_netlist_contract.py'
@@ -136,6 +137,24 @@ jobs:
               json.dumps(result,sort_keys=True,indent=2)+'\n')
           print('REAL FULL-CHIP SLANG EXPORT:',len(ports),'source-attested Port nodes')
           PY
+      - name: Verify selected default-chip CPU mux direct AXI-Lite bindings
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          work = Path('.tools/connect46')
+          spec = json.loads(Path('config/chip-boot-direct-port-contract.json').read_text())
+          spec['filelist_sha256'] = hashlib.sha256((work / 'inputs/sources.f').read_bytes()).hexdigest()
+          (work / 'chip-boot-direct-contract.json').write_text(json.dumps(spec, indent=2) + '\n')
+          PY
+          python3 tools/soc_netlist_ports.py --profile chip-boot \
+            --netlist .tools/connect46/chip-boot-netlist.json \
+            --meta .tools/connect46/chip-boot-netlist.json.meta.json \
+            --contract .tools/connect46/chip-boot-direct-contract.json \
+            --out .tools/connect46/chip-boot-direct-witness.json
       - name: Archive original full-chip RTL netlist, port inventory, source identity and diagnostics
         if: always()
         uses: actions/upload-artifact@v4

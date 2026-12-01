@@ -1,0 +1,22 @@
+{
+  "schema_version": 2,
+  "profile": "chip-boot",
+  "compiled_top": "full_chip_tb",
+  "elaborated_top": "soc_top",
+  "links": [
+    {
+      "name": "compute1_mux_to_cpu_noc_request",
+      "source": "soc_top.u_id_mux_compute1.mst_req_o",
+      "destination": "soc_top.u_edge_compute1.cpu_req_i",
+      "width": 111,
+      "protocol": "axi-lite"
+    },
+    {
+      "name": "compute1_cpu_noc_to_mux_response",
+      "source": "soc_top.u_edge_compute1.cpu_rsp_o",
+      "destination": "soc_top.u_id_mux_compute1.mst_resp_i",
+      "width": 41,
+      "protocol": "axi-lite"
+    }
+  ]
+}

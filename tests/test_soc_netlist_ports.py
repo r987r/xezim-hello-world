@@ -113,6 +113,50 @@ class SocDirectPortTests(unittest.TestCase):
         with self.assertRaisesRegex(ConnectivityEvidenceError,"missing real elaborated port"):
             self.check()
 
+    def save_hardware(self):
+        self.save()
+        meta = json.loads(self.meta.read_text())
+        meta.update(elaborated_top="soc_top", selected_simulation_top="full_chip_tb",
+                    hardware_only_elaboration=True)
+        self.meta.write_text(json.dumps(meta))
+
+    def test_v4_binding_ignores_only_unrelated_overlaps_and_binds_both_tops(self):
+        self.graph["version"] = 4
+        self.spec.update(schema_version=2, elaborated_top="soc_top")
+        for node, end in zip(self.graph["nodes"], ("source", "destination")):
+            node["path"] = node["path"].replace("full_chip_tb.", "soc_top.")
+            self.spec["links"][0][end] = node["path"]
+        unrelated = dict(self.graph["nodes"][0], id=3, path="soc_top.u_unrelated.wdata")
+        self.graph["nodes"] += [unrelated, dict(unrelated, id=4, bounds=[0, 15])]
+        self.save_hardware()
+        report = self.check()
+        self.assertEqual(report["unrelated_overlapping_port_slice_paths"], [unrelated["path"]])
+        self.assertEqual(report["verified_direct_bit_positions"], 64)
+        for key, value in (("elaborated_top", "full_chip_tb"),
+                           ("selected_simulation_top", "soc_top"),
+                           ("hardware_only_elaboration", False)):
+            with self.subTest(key=key):
+                self.save_hardware()
+                meta = json.loads(self.meta.read_text())
+                meta[key] = value
+                self.meta.write_text(json.dumps(meta))
+                with self.assertRaisesRegex(ConnectivityEvidenceError, "hardware elaboration top"):
+                    self.check()
+        self.graph["nodes"].append(dict(self.graph["nodes"][1], id=5, bounds=[0, 15]))
+        self.save_hardware()
+        with self.assertRaisesRegex(ValueError, "overlapping elaborated port slices at contract endpoint"):
+            self.check()
+        self.graph["nodes"].pop()
+        self.graph["nodes"][0]["bounds"] = [0, 62]
+        self.save_hardware()
+        with self.assertRaisesRegex(ValueError, "direct edge outside source port bit bounds"):
+            self.check()
+        self.graph["nodes"][0]["bounds"] = [0, 63]
+        self.graph["edges"].append({"source": 3, "target": 10})
+        self.save_hardware()
+        with self.assertRaisesRegex(ValueError, "dangling netlist dependency edge"):
+            self.check()
+
     def test_missing_real_slang_netlist_does_not_fall_back_to_names(self):
         self.netlist.unlink()
         with self.assertRaises(FileNotFoundError):
