@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -42,6 +43,32 @@ class SlangLintTests(unittest.TestCase):
         self.assertNotIn("optional-real-memory", lint_rtl.select_profiles(self.root, []))
         self.assertEqual(lint_rtl.select_profiles(self.root, ["optional-real-memory"]),
                          ["optional-real-memory"])
+
+    def test_project_owned_selected_sources_have_explicit_time_scale(self):
+        # Source ownership only; pinned upstream warnings are a separate gate.
+        owned = [
+            "dv/dma/dma_tb.sv",
+            "rtl/adapters/axi_sram_target.sv",
+            "rtl/adapters/chip_types_pkg.sv",
+            "rtl/adapters/cpu_noc_adapter.sv",
+            "rtl/adapters/serv_axi_lite_adapter.sv",
+            "rtl/adapters/soc_dma_regs.sv",
+            "rtl/adapters/soc_idma_engine.sv",
+            "rtl/io/ethernet0/ethernet0_axi_mvp.sv",
+            "rtl/io/ethernet0/ethernet_queue_axi_regs.sv",
+            "rtl/io/ethernet0/ethernet_queue_ctrl.sv",
+            "gen/chip/soc_top.sv", "gen/chip/full_chip_dma_tb.sv",
+            "gen/supernoc/soc_noc.sv", "gen/supernoc/supernoc_tb.sv",
+        ]
+        networks = json.loads((ROOT/"gen/noc/floonoc/manifest.json").read_text())["networks"]
+        self.assertEqual(len(networks), 12)
+        for record in networks.values():
+            owned += ["gen/noc/floonoc/"+record[key] for key in ("top", "package")]
+        self.assertEqual(len(owned), 38)
+        for path in owned:
+            with self.subTest(path=path):
+                self.assertTrue((ROOT/path).read_text().startswith("`timescale 1ns/1ps\n"),
+                                f"owned selected RTL time scale missing: {path}")
 
     def test_source_location_and_severity(self):
         raw = self.root / "diagnostics.json"
@@ -129,6 +156,54 @@ class SlangLintTests(unittest.TestCase):
         dedup = lint_rtl.deduplicate_reports([report])
         self.assertEqual(dedup["unique_diagnostics"],2)
         self.assertEqual(dedup["unique_severity_counts"]["error"],2)
+
+    def test_migrated_dma_lint_reads_only_exact_canonical_identity_and_source_archive(self):
+        from test_identity import selected, save, relative_path
+        definition = {
+            "engine": "cocotb-verilator", "sources": "noc",
+            "bender_targets": ["dma"], "top": "dma_tb",
+            "module": "dv.dma.test_dma",
+            "logical_test": "dma-descriptor-chain",
+        }
+        cfg = self.root / "config/regression.yaml"
+        import yaml
+        cfg.write_text(yaml.safe_dump({"schema_version": 1, "tests": {
+            "dma-rtl": definition}}, sort_keys=True))
+        filelist_bytes = b"+incdir+/pinned/noc" + bytes([10]) + b"/pinned/dma_tb.sv" + bytes([10])
+        identity = selected("dma-rtl", definition, filelist_bytes=filelist_bytes,
+                            run_id="local-a1b2c3d4e5f6")
+        directory = self.root / ".tools/runs" / relative_path(identity)
+        directory.mkdir(parents=True)
+        save(directory / "identity.json", identity)
+        (directory / "sources.f").write_bytes(filelist_bytes)
+        (directory / "plan.json").write_text(json.dumps({
+            **definition, "target": "dma-rtl", "source_target": "noc",
+            "sources": ["/pinned/dma_tb.sv"], "identity": identity}))
+        with patch("selected_rtl_provenance.verify_selected_archive",
+                   return_value={"status": "source_selected_only"}) as verifier:
+            self.assertEqual(lint_rtl.verify_plan(self.root, "dma-rtl", "dma_tb"),
+                             directory / "sources.f")
+            verifier.assert_called_once_with(
+                self.root.resolve(), "dma-rtl", definition, directory=directory)
+            # Conflicting old target aliases cannot override the new writer.
+            old = self.root / ".tools/regression/dma-rtl"
+            old.mkdir(parents=True)
+            (old / "sources.f").write_bytes(filelist_bytes)
+            with self.assertRaisesRegex(ValueError, "legacy dma-rtl"):
+                lint_rtl.verify_plan(self.root, "dma-rtl", "dma_tb")
+            import shutil
+            shutil.rmtree(old)
+            (directory / "sources.f").write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "filelist SHA mismatch"):
+                lint_rtl.verify_plan(self.root, "dma-rtl", "dma_tb")
+            (directory / "sources.f").write_bytes(filelist_bytes)
+            second = directory.parent / "local-111111111111"
+            second.mkdir()
+            save(second / "identity.json", selected(
+                "dma-rtl", definition, filelist_bytes=filelist_bytes,
+                run_id="local-111111111111"))
+            with self.assertRaisesRegex(ValueError, "exactly one"):
+                lint_rtl.verify_plan(self.root, "dma-rtl", "dma_tb")
 
     def test_rejects_wrong_plan(self):
         (self.folder / "plan.json").write_text(

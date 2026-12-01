@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import re
 
 from dv.common.scenario import ScenarioError, canonical_json, resolve_scenario
 
@@ -38,6 +39,16 @@ def compile_contract(plan: dict) -> dict:
     for aid, kind in REQUIRED.items():
         if actions[aid]["kind"] != kind:
             raise ScenarioError(f"{aid}: incompatible action kind")
+    # Existing SCN-2 hardware ownership is fixed; a selected C table may
+    # dispatch each of these actions only through its qualified real actor.
+    expected_actor = {
+        "alloc_source": "cpu0", "alloc_ddr": "cpu0",
+        "alloc_return": "cpu0", "init_source": "cpu0",
+        "copy_out": "dma0", "copy_back": "dma0",
+        "wait_idle": "cpu0", "check_return": "checker0",
+    }
+    if any(actions[aid]["actor"] != actor for aid, actor in expected_actor.items()):
+        raise ScenarioError("SCN-2 source-selected actor disagrees with hardware ownership")
     allocations = {b["buffer"]: b for b in plan["allocations"]}
     if set(allocations) != {"src", "ddr", "return"}:
         raise ScenarioError("SCN-2 needs only src, DDR and return buffers")
@@ -88,9 +99,27 @@ def compile_contract(plan: dict) -> dict:
                      "check_return": {"wait_idle", "init_source"}}
     if any(deps[aid] != needed for aid, needed in required_deps.items()):
         raise ScenarioError("SCN-2 dependency contract differs from executor ordering")
+    # Scenario-only CPU0 SRAM transport scratch. Explicitly outside all
+    # selected source/return allocations and iDMA descriptor pool. It is
+    # NOT a replacement CSR/mailbox IP and cannot establish completion.
+    witness_phys = src["phys"] + 0x1000
+    # The 32-byte full SHA is followed by 2 recorded real CPU AXI stores
+    # per selected action (issued, driver_done), not a fabricated scorecard.
+    action_trace_phys = witness_phys + 32
+    witness_end = action_trace_phys + 8 * len(plan["actions"])
+    if (witness_phys % 8 or witness_end > next(
+            r["base"] + r["modeled_bytes"] for r in plan["regions"]
+            if r["name"] == "compute0.sram.payload")
+            or any(witness_phys < x["phys"] + x["size"]
+                   and x["phys"] < witness_end
+                   for x in allocations.values())):
+        raise ScenarioError("scenario plan SHA witness overlaps a planned buffer")
     return {
         "scenario_id": plan["scenario_id"],
         "plan_sha256": hashlib.sha256(canonical_json(plan).encode("ascii")).hexdigest(),
+        "plan_witness_phys": witness_phys,
+        "action_trace_phys": action_trace_phys,
+        "action_trace_bytes": 8 * len(plan["actions"]),
         "length": nbytes,
         "seed": init["pattern"]["seed"],
         "source_phys": src["phys"],
@@ -114,22 +143,42 @@ def render_c_header(contract: dict) -> str:
         "SOC_SCN_DDR_PHYS": contract["ddr_phys"],
         "SOC_SCN_RETURN_PHYS": contract["return_phys"],
         "SOC_SCN_SRC_POOL_PHYS": contract["source_region_base"],
+        "SOC_SCN_PLAN_WITNESS_PHYS": contract["plan_witness_phys"],
+        "SOC_SCN_ACTION_TRACE_PHYS": contract["action_trace_phys"],
+        "SOC_SCN_ACTION_TRACE_BYTES": contract["action_trace_bytes"],
         "SOC_SCN_DDR_POOL_PHYS": contract["ddr_region_base"],
     }
+    sha = contract["plan_sha256"]
+    if (not isinstance(sha, str) or len(sha) != 64 or
+            any(ch not in "0123456789abcdef" for ch in sha)):
+        raise ScenarioError("invalid full selected scenario SHA witness")
+    # Exact byte-order contract: little-endian 32-bit words of the digest.
+    words = [int.from_bytes(bytes.fromhex(sha)[4*i:4*i+4], "little")
+             for i in range(8)]
     return ("/* Generated from canonical scenario-plan.json; never hand edit. */\n"
             "#ifndef SOC_SCENARIO_DMA_CONTRACT_H\n#define SOC_SCENARIO_DMA_CONTRACT_H\n"
             + "".join(f"#define {key} 0x{value:x}ULL\n" for key, value in names.items())
+            + "".join(f"#define SOC_SCN_PLAN_SHA_WORD_{i} 0x{word:08x}u\n" for i, word in enumerate(words))
             + "#endif\n")
 
 
 def materialize(cfg: dict, out: Path, *, source_revision: str | None = None,
-                scenario_seed: int | None = None) -> tuple[dict, dict]:
+                scenario_seed: int | None = None,
+                scenario_source: str | Path | None = None) -> tuple[dict, dict]:
     from dv.common.scenario import canonical_json
-    import yaml
-    # Resolve from checked-in source once; both execution profiles use the
-    # same bytes, with the same optional source SHA, not separate generators.
+    # The selected regression flow_plan is the sole source for both real
+    # CPU-C and reset-isolated Cocotb BFM. Do not accept checkout-absolute,
+    # symlink, escape, or unsupported executable plans.
     root = Path(__file__).resolve().parents[2]
-    spec = json.loads((root / EXAMPLE).read_text())
+    selected = Path(scenario_source) if scenario_source is not None else EXAMPLE
+    parts = selected.parts
+    if (len(parts) != 3 or parts[:2] != ("config", "scenarios")
+            or not re.fullmatch(r"[A-Za-z0-9_-]+\.json", parts[2])):
+        raise ScenarioError("unsafe selected executable scenario source")
+    path = root / selected
+    if path.is_symlink() or not path.is_file():
+        raise ScenarioError("missing or symlink selected executable scenario source")
+    spec = json.loads(path.read_text())
     if scenario_seed is not None:
         if type(scenario_seed) is not int or not 0 <= scenario_seed <= 0xffffffff:
             raise ScenarioError('SCN-2 scenario override must be uint32')
@@ -139,6 +188,11 @@ def materialize(cfg: dict, out: Path, *, source_revision: str | None = None,
     out.mkdir(parents=True, exist_ok=True)
     (out / "scenario-plan.json").write_text(canonical_json(plan), encoding="ascii")
     (out / "scenario_dma_contract.h").write_text(render_c_header(contract))
+    # Generate the existing universal SCN-C action table from the SAME exact
+    # canonical bytes as the BFM, not a second hand-maintained C test graph.
+    from tools.scenario_c import render_header as render_action_table
+    (out / "soc_scenario_contract.h").write_text(
+        render_action_table(canonical_json(plan).encode("ascii")), encoding="ascii")
     (out / "scenario-contract.json").write_text(canonical_json(contract))
     return plan, contract
 

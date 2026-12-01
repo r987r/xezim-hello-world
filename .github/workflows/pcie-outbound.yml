@@ -22,6 +22,7 @@ on:
       - 'tests/test_axi_monitor_lifecycle.py'
       - 'dv/full_chip/test_boot.py'
       - 'tests/test_pcie_outbound_ownership.py'
+      - 'tests/test_pcie_outbound_workspace.py'
       - '.github/workflows/pcie-outbound.yml'
   workflow_dispatch:
 
@@ -46,21 +47,25 @@ jobs:
         with: {python-version: '3.12'}
       - name: Install pinned Cocotb and PCIe models
         run: |
-          python3 -m pip install 'cocotb==1.9.2' 'cocotb-test==0.2.4' 'cocotb-bus==0.2.1' 'cocotbext-pcie==0.2.14' 'cocotbext-axi==0.1.24'
+          python3 -m pip install 'PyYAML==6.0.3' 'cocotb==1.9.2' 'cocotb-test==0.2.4' 'cocotb-bus==0.2.1' 'cocotbext-pcie==0.2.14' 'cocotbext-axi==0.1.24'
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends iverilog
+      - name: Validate isolated workspace custody
+        run: python3 -m unittest tests.test_pcie_outbound_workspace -v
       - name: Compile and simulate pinned outbound PCIe requester
+        id: native-outbound
         run: python3 dv/pcie0/run_outbound_smoke.py
-      - name: Keep RTL source pin and host-memory evidence
-        if: always()
+      - name: Keep isolated original RTL and host-memory scoreboard (workflow status only)
+        if: always() && steps.native-outbound.outputs.archive_dir != ''
         uses: actions/upload-artifact@v4
         with:
           name: pcie-outbound-${{ github.run_id }}
+          # The runner selects an exact directory. No Pages report discovery
+          # marker: neither historic nor current isolated scores are the
+          # shared result schema. The pin also keeps the four ZIP path parts.
           path: |
-            .tools/pcie0/outbound/rtl-sources.json
-            .tools/pcie0/outbound/result.json
-            .tools/pcie0/outbound/sim_build/*results.xml
-            .tools/pcie0/outbound/sim_build/*.log
+            dv/pcie0/upstream.lock.json
+            ${{ steps.native-outbound.outputs.archive_dir }}
           include-hidden-files: true
           if-no-files-found: warn
 
@@ -87,6 +92,8 @@ jobs:
           python3 tools/ip_fetch.py floonoc picorv32 serv wb2axip verilog_axi pulp_idma
           python3 -m pip install -e .tools/floonoc
           python3 -m pip install 'cocotb==1.9.2' 'cocotb-bus==0.2.1' 'cocotbext-pcie==0.2.14' 'cocotbext-axi==0.1.24'
+          # Restore exact source-RDL generator versions after other PCIe tools.
+          python3 -m pip install -r csr/requirements.txt
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends verilator iverilog clang llvm lld
       - name: Source and source-selected regression validation
@@ -97,21 +104,37 @@ jobs:
           python3 tools/regress.py --check-noc
           make check-generated
       - name: Real CPU iDMA and outbound PCIe TLPs with independent host RAM proof
+        id: run-pcie-outbound
         run: python3 tools/regress.py chip-pcie-outbound
-      - name: Preserve selected SoC, CPU firmware, real AXI, TLP and host memory evidence
+      - name: Locate the selected chip-pcie-outbound execution evidence
         if: always()
+        id: pcie-outbound-execution
+        env:
+          SIMULATION_OUTCOME: ${{ steps.run-pcie-outbound.outcome }}
+        run: |
+          PYTHONPATH=tools python3 - <<'PYRUN'
+          import os
+          from pathlib import Path
+          import yaml
+          from run_workspace import selected_run_folder
+
+          root = Path.cwd()
+          name = "chip-pcie-outbound"
+          plan = yaml.safe_load((root / "config/regression.yaml").read_text())["tests"][name]
+          workspace = selected_run_folder(root, name, plan, stage="all")
+          if os.environ["SIMULATION_OUTCOME"] == "success" and (
+                  workspace is None or not (workspace / "result.json").is_file()):
+              raise SystemExit(f"successful {name} regression lacks canonical result")
+          if workspace is not None:
+              canonical_id = workspace.relative_to(root / ".tools/runs").as_posix()
+              with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
+                  print(f"canonical_id={canonical_id}", file=outputs)
+          PYRUN
+      - name: Preserve selected SoC, CPU firmware, real AXI, TLP and host memory evidence
+        if: always() && steps.pcie-outbound-execution.outputs.canonical_id != ''
         uses: actions/upload-artifact@v4
         with:
           name: pcie-outbound-fullchip-${{ github.run_id }}
-          path: |
-            .tools/regression/chip-pcie-outbound/result.json
-            .tools/regression/chip-pcie-outbound/test-flow.json
-            .tools/regression/chip-pcie-outbound/outbound-dma-proof.json
-            .tools/regression/chip-pcie-outbound/axi-transactions.json
-            .tools/regression/chip-pcie-outbound/protocol-transactions.json
-            .tools/regression/chip-pcie-outbound/build.log
-            .tools/regression/chip-pcie-outbound/simulation.log
-            .tools/regression/chip-pcie-outbound/variant/manifest.json
-            .tools/regression/chip-pcie-outbound/results.xml
+          path: ${{ format('.tools/runs/{0}/', steps.pcie-outbound-execution.outputs.canonical_id) }}
           include-hidden-files: true
           if-no-files-found: warn

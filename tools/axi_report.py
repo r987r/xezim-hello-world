@@ -163,6 +163,20 @@ def read_events(path):
     return events, issues
 
 
+def csr_catalog_path(directory, plan, locator):
+    if locator != 'csr/csr-map.json':
+        # Pre-migration selections already name their checkout-relative map.
+        return ROOT / locator if locator else None
+    if (plan.get('target') != 'chip-peakrdl-reset'
+            or plan.get('firmware_mode') != 'peakrdl_reset'):
+        raise ValueError('run-owned CSR catalog locator not selected by this target')
+    path = directory / locator
+    if (path.parent.is_symlink() or path.is_symlink() or not path.is_file()
+            or not path.resolve().is_relative_to(directory.resolve())):
+        raise ValueError('selected run-owned CSR catalog missing or unsafe')
+    return path
+
+
 def write_report(directory, plan, result):
     catalog = json.loads((ROOT/plan['report']['axi']['catalog']).read_text())
     events, issues = read_events(directory/'axi-events.jsonl')
@@ -236,12 +250,20 @@ def write_report(directory, plan, result):
         from address_map import build as build_address_map, observe as annotate_address_map
         spec = plan['report']['address_map']
         config = ROOT / spec['config']
-        csr_path = ROOT / spec['csr_map'] if spec.get('csr_map') else None
+        csr_path = csr_catalog_path(directory, plan, spec.get('csr_map'))
         map_data = build_address_map(config, csr_path=csr_path, variant=spec['variant'])
         payload['sections']['address_map'] = annotate_address_map(
             map_data, rows,
             complete_capture=(binding_complete and not overflow
                               and not issues and not correlation_issues))
+    # DDR4 MRs are device DFI operations, NEVER a new MMIO CSR aperture.
+    # Only the exact run's completed passive MRS capture may populate this view.
+    mrs_path = directory / 'ddr4_mrs_evidence.json'
+    if mrs_path.is_file():
+        from ddr_mr_report import read_evidence
+        protocol_path = directory / 'protocol-transactions.json'
+        payload['sections']['ddr_mrs'] = read_evidence(
+            mrs_path, protocol_path if protocol_path.is_file() else None)
     (directory/'axi-transactions.json').write_text(json.dumps(payload,indent=2)+'\n')
     # Escape '<' even inside JSON strings: transaction text must never close
     # the embedded script element. All table/details text uses textContent.
@@ -265,7 +287,18 @@ def write_report(directory, plan, result):
             'overflow':overflow,'issues':len(issues)+len(correlation_issues)+len(memory_issues)}
 
 
-def render_report(payload,path):
+def render_report(payload,path,*,capture_source=None):
+    if __package__:
+        from .report_transport import capture_template
+    else:
+        from report_transport import capture_template
+    if capture_source:
+        # Extra independently verified MRS evidence is not present in the
+        # byte-exact original AXI capture. Keep just that view overlay inline.
+        payload={'ddr_mrs':payload['sections'].get('ddr_mrs')}
     data=json.dumps(payload,separators=(',',':')).replace('<','\\u003c')
     template=(ROOT/'tools/templates/run_report.html').read_text()
-    Path(path).write_text(template.replace('__RUN_DATA__',data))
+    if capture_source:
+        template=template.replace('Self-contained run report · passive cocotbext-axi channel capture · no external assets or server required',
+                                  'Run report · passive cocotbext-axi channel capture · exact original capture loaded from this site')
+    Path(path).write_text(capture_template(template,capture_source).replace('__RUN_DATA__',data))

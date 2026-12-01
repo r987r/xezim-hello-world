@@ -2,7 +2,27 @@
 
 [![SoC regression](https://github.com/r987r/xezim-hello-world/actions/workflows/dv-soc.yml/badge.svg)](https://github.com/r987r/xezim-hello-world/actions/workflows/dv-soc.yml)
 
-A hierarchical SoC verification vehicle using pinned open-source CPUs, PULP iDMA, FlooNoC, PCIe and Ethernet IP. The architecture and addresses come from [`config/soc.yaml`](config/soc.yaml); [`config/regression.yaml`](config/regression.yaml) selects executable tests; [interface contracts](config/interface_contracts.yaml) and [IP locks](config/ip.lock.yaml) define integration boundaries. Tracked `gen/` outputs are generated, **not** hand-maintained.
+A multi-project SoC verification platform using pinned open-source CPUs, PULP iDMA, FlooNoC, PCIe and Ethernet IP. Project configurations are selected through [`config/projects/catalog.yaml`](config/projects/catalog.yaml); the canonical original design is [`config/soc.yaml`](config/soc.yaml); [`config/regression.yaml`](config/regression.yaml) selects executable tests; [interface contracts](config/interface_contracts.yaml) and [IP locks](config/ip.lock.yaml) define integration boundaries. Tracked `gen/` outputs are generated, **not** hand-maintained.
+
+## SoC projects
+
+The [verification hub](https://r987r.github.io/xezim-hello-world/) opens
+with a catalog-driven project picker. Each project has independent
+architecture, addresses, [selected top and source-file navigation](docs/multi-project-pages.md),
+and qualified test views. The current catalog includes the original
+[hierarchical chip](config/soc.yaml) and a separate
+[Ethernet / CPU+DDR / PCIe design](config/projects/ethernet-cpu-ddr-pcie/soc.yaml).
+The same FlooGen, Bender, boot/RTL generators, monitors and simulator
+infrastructure are shared.
+
+Both projects independently compile and run a real CPU cold-boot simulation
+on their own selected RTL. The [project Test Runs views](docs/multi-project-pages.md)
+link each project's original boot result and simulator log. The second design's
+[Test Runs page](https://r987r.github.io/xezim-hello-world/projects/xezim_ethernet_cpu_ddr_pcie/runs.html)
+links the native simulation log for PicoRV32's INIT/RUN/CHECK. That does not qualify routed
+AXI/PCIe/Ethernet traffic, and the second design does not inherit the original
+design's protocol results. Read [project onboarding](docs/project-onboarding.md)
+to add more designs.
 
 ## Start here
 
@@ -34,15 +54,17 @@ See [setup and regression options](docs/regression.md), [simulator limits](docs/
 | Boot | PicoRV32 and SERV, ROM/flash-to-SRAM cold boot, reset MMIO | No writable SRAM preload in cold-boot tests |
 | NoC/iDMA | Twelve generated FlooNoC meshes, real PULP iDMA RTL and AXI/CSR paths | BFM-driven tests are not CPU firmware; route checks are not all-path bit proof |
 | Ethernet | Opt-in real GMII MAC, RX/TX queues, descriptor DMA, SRAM/CQ and CPU0 C tests | Default generated packet/management ports remain reserved |
-| PCIe | Opt-in TLP-to-AXI bridge and separately tested CPU0/Config-NoC-controlled endpoint DMA to modeled host RAM | No physical PCIe PHY; outbound packet-level reporting and multi-tag stress remain follow-ups (#76) |
+| PCIe | Opt-in TLP-to-AXI bridge and separately tested CPU0/Config-NoC-controlled endpoint DMA to modeled host RAM | [Test Runs](https://r987r.github.io/xezim-hello-world/runs.html) links passive AXI/TLP results for `chip-pcie-outbound`; physical PHY and broader full-chip trained-link qualification are separate (#76) |
 | DDR | Opt-in pinned LiteDRAM RTL and AXI/DFI command evidence | Model SDRAM PHY/banks, not silicon DDR4 PHY; default DDR is AXI RAM |
 | HBM | Configured aperture and bounded AXI RAM stand-in | No integrated real HBM controller/PHY |
 
-**One combined Ethernet → real DDR/DFI → CPU/iDMA → Ethernet TX + PCIe host BAR-pull smoke has passed** on an exact tested source ([merged #150](https://github.com/r987r/xezim-hello-world/pull/150)); a separately tested CPU-controlled PCIe endpoint DMA to modeled host RAM exists ([merged #149](https://github.com/r987r/xezim-hello-world/pull/149)). These are different runs and **do not** prove a chained Ethernet → outbound host-RAM DMA case. See the [integration boundaries](docs/multiprotocol-integration-readiness.md) and [post-MVP matrix #158](https://github.com/r987r/xezim-hello-world/issues/158). Physical links, stress, IRQ and fast-route work remain separately tracked.
+**One combined Ethernet → real DDR/DFI → CPU/iDMA → Ethernet TX + PCIe host BAR-pull smoke has passed** on an exact tested source ([merged #150](https://github.com/r987r/xezim-hello-world/pull/150)); a separately tested CPU-controlled PCIe endpoint DMA to modeled host RAM exists ([merged #149](https://github.com/r987r/xezim-hello-world/pull/149)). These are different runs and **do not** prove a chained Ethernet → outbound host-RAM DMA case. See the [integration boundaries](docs/multiprotocol-integration-readiness.md) and [post-MVP matrix #152](https://github.com/r987r/xezim-hello-world/issues/152). Physical links, stress, IRQ and fast-route work remain separately tracked.
 
 **DMA mode:** `DmaEnable=1` instantiates actual PULP iDMA engines and Config-NoC CSRs; `make dv-chip-dma` tests CPU-reset BFM-controlled RTL transfers separately from real CPU0 C. CPU interrupt service is not implemented; polling-based C DMA is supported.
 
 **Inspect each test's stimulus:** [authored YAML](config/stimulus/tests.yaml), [selection and execution mapping](config/stimulus/README.md), and [the regression build specs](config/regression.yaml). Use `python3 tools/stimulus_catalog.py --list` or `--show chip-ethernet-cpu`. These descriptions do **not** imply every C/Python/SV driver has migrated to source-selected typed dispatch.
+
+**Repository navigation:** [Where tests are defined, every subsystem view, and useful generated RTL diffs](docs/repository-map.md). For PR review use `python3 tools/generated_review.py --base origin/main` after `make gen` and `make check-generated`.
 
 ## Architecture and generated sources
 

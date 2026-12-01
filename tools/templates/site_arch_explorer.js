@@ -13,6 +13,35 @@ const nodes=new Map(g.nodes.map(n=>[n.id,n])),groups=new Map(g.groups.map(q=>[q.
 const nets=new Map(g.groups.filter(q=>["data","config"].includes(q.info?.plane)).map(q=>[q.name,q]));
 const subs=g.groups.filter(q=>q.name.endsWith("_subsystem"));
 const subName=q=>q.name.slice(0,-10);
+const directory=document.getElementById("arch-directory");
+function buildDirectory(){
+  if(!directory)return;
+  directory.replaceChildren();
+  const groups=[...subs].sort((a,b)=>a.name.localeCompare(b.name));
+  function addItem(label,networks,kind){
+    const section=document.createElement("section");section.className="arch-directory-item";
+    const heading=document.createElement("h3");heading.textContent=label;section.append(heading);
+    const actions=document.createElement("div");actions.className="arch-directory-actions";
+    function jump(text,type,name){
+      const button=document.createElement("button");button.type="button";
+      button.textContent=text;button.addEventListener("click",()=>navigate(type,name));
+      actions.append(button);
+    }
+    if(kind==="sub")jump("Subsystem composition","sub",label);
+    for(const n of networks.sort((a,b)=>a.localeCompare(b))){
+      const info=nets.get(n)?.info||{};
+      const plane=info.plane==="config"?"Config NoC":info.plane==="data"?"Data NoC":"NoC";
+      jump(plane+" · "+n,"noc",n);
+    }
+    section.append(actions);directory.append(section);
+  }
+  addItem("Global fabrics",[...nets.keys()].filter(n=>!groups.some(q=>n.startsWith(subName(q)+"_"))),"global");
+  for(const q of groups){
+    const name=subName(q);
+    addItem(name,[...nets.keys()].filter(n=>n.startsWith(name+"_")),"sub");
+  }
+}
+
 const memberOf=new Map;subs.forEach(q=>q.instances.forEach(n=>memberOf.set(n,subName(q))));
 const networkOf=id=>{for(const n of nets.keys())if(id.startsWith(n+"."))return n;return null};
 const networksOf=id=>[...nets.keys()].filter(n=>n.startsWith(id+"_"));
@@ -370,6 +399,10 @@ function trafficRunsFor(owner){
   return linkRuns.filter(run=>(run.links?.sources||[])
     .some(source=>trafficOwner(source.source)===owner));
 }
+// Several tests can share one CI run and attempt. Unarchived entries keep
+// their unique published report path as the option key, not a guessed ID.
+const trafficRunKey=run=>run.canonical_id||run.axi_report_path;
+const trafficRunName=run=>run.canonical_id||(run.evidence_only?"Observed capture: ":"Historical: ")+run.target;
 function trafficOption(select,value,label){
   const o=document.createElement("option");o.value=value;o.textContent=label;select.append(o);
 }
@@ -384,7 +417,7 @@ function trafficLink(label,url){
 function trafficRender(){
   const owner=trafficHost.dataset.owner;
   const runs=trafficRunsFor(owner);
-  const run=runs.find(x=>String(x.run_id)+"-"+String(x.attempt)===trafficRun.value)||runs[0];
+  const run=runs.find(x=>trafficRunKey(x)===trafficRun.value)||runs[0];
   trafficSource.replaceChildren();trafficRows.replaceChildren();trafficActions.replaceChildren();
   if(!run)return;
   const sources=run.links.sources.filter(s=>trafficOwner(s.source)===owner);
@@ -402,7 +435,7 @@ function trafficDisplaySource(run){
   trafficCount.textContent=source.count+" observed "+source.protocol+" records · "+
     Object.entries(source.operations).map(([k,v])=>k+": "+v).join(" · ") +
     (run.links.capture_complete?" · capture complete":" · incomplete capture");
-  trafficContext.textContent="Source-verified "+run.target+" · "+run.workflow+" #"+run.run_id+
+  trafficContext.textContent="Source-verified "+trafficRunName(run)+" · "+run.workflow+" #"+run.run_id+
     " · tested "+run.source_sha.slice(0,12)+
     " · "+source.implementation+" · "+source.clock_domain;
   for(const record of source.preview){
@@ -426,7 +459,8 @@ function trafficDisplaySource(run){
     trafficLink("Inspect traffic on Test Runs",
       "runs.html?run="+encodeURIComponent(run.run_id+"-"+run.attempt+"/"+run.target)+
       "&"+query.toString()),
-    trafficLink("Raw verified capture JSON",run.raw_path),
+    trafficLink(run.raw_path?.endsWith(".gz")?"Raw verified capture JSON (.gz)":"Raw verified capture JSON",
+      run.raw_path),
     trafficLink("AXI / NoC correlated report",run.axi_report_path)
   );
 }
@@ -437,11 +471,11 @@ function inspectTraffic(item){
   if(!runs.length)return;
   trafficHost.dataset.owner=owner;
   trafficRun.replaceChildren();
-  for(const run of runs)trafficOption(trafficRun,String(run.run_id)+"-"+String(run.attempt),
-    run.target+" · "+run.recorded_at+" · "+run.source_sha.slice(0,10));
+  for(const run of runs)trafficOption(trafficRun,trafficRunKey(run),
+    trafficRunName(run)+" · "+run.recorded_at+" · "+run.source_sha.slice(0,10));
   trafficRun.onchange=()=>{trafficSource.dataset.preferred="";trafficRender()};
   trafficSource.onchange=()=>trafficDisplaySource(
-    runs.find(x=>String(x.run_id)+"-"+String(x.attempt)===trafficRun.value)||runs[0]);
+    runs.find(x=>trafficRunKey(x)===trafficRun.value)||runs[0]);
   trafficSource.dataset.preferred="";
   trafficRender();
 }
@@ -589,5 +623,5 @@ for(const m of rtlModules){
     rtlRows.append(tr);
   }
 }
-busOptions();navigate("chip","");
+buildDirectory();busOptions();navigate("chip","");
 })();

@@ -51,9 +51,7 @@ class SelectedRtlArchiveTests(unittest.TestCase):
         return archive_selected_filelist(
             self.root, "example", self.definition, self.plan, self.filelist)
 
-    def test_real_canonical_run_contains_exact_selected_compiler_archive(self):
-        from test_identity import selected
-        from run_workspace import reserve_run
+    def prepare_identity_sources(self):
         from shutil import copyfile
         config_files = (
             "config/soc.yaml", "config/interface_contracts.yaml",
@@ -62,6 +60,10 @@ class SelectedRtlArchiveTests(unittest.TestCase):
             dest = self.root / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             copyfile(ROOT / rel, dest)
+    def test_real_canonical_run_contains_exact_selected_compiler_archive(self):
+        from test_identity import selected
+        from run_workspace import reserve_run
+        self.prepare_identity_sources()
         definition = {"sources": "smoke", "engine": "xezim",
                       "top": "hello_world_tb", "logical_test": "hello-world",
                       "args": ["--max-time", "1us"]}
@@ -83,10 +85,46 @@ class SelectedRtlArchiveTests(unittest.TestCase):
         self.assertEqual(verify_selected_archive(
             self.root, "smoke", definition, directory=directory), archive)
         self.assertFalse((self.root / ".tools/regression/smoke").exists())
+        self.assertEqual(verify_selected_archive(self.root, "smoke", definition), archive)
         filelist.write_text("forged\n")
         with self.assertRaisesRegex(ValueError, "filelist"):
             verify_selected_archive(self.root, "smoke", definition,
                                     directory=directory)
+
+    def test_canonical_memory_archive_binds_actual_config_snapshot(self):
+        from test_identity import MEMORY_CONFIG_SNAPSHOT, selected, sha
+        from run_workspace import reserve_run
+
+        self.prepare_identity_sources()
+        definition = {"sources": "memory", "engine": "xezim",
+                      "top": "memory_tb", "logical_test": "axi-routing-smoke"}
+        snapshot_bytes = b"chosen configuration bytes\n"
+        effective = {"source": "custom", "sha256": sha(snapshot_bytes)}
+        selected_definition = dict(definition, memory_config_effective=effective)
+        raw = (str(self.tb) + "\n").encode()
+        identity = selected("memory", selected_definition, filelist_bytes=raw,
+                            run_id="local-012345abcdef", root=self.root)
+        directory = reserve_run(self.root / ".tools/runs", identity,
+                                plan=selected_definition)
+        snapshot = directory / MEMORY_CONFIG_SNAPSHOT
+        snapshot.parent.mkdir()
+        snapshot.write_bytes(snapshot_bytes)
+        filelist = directory / "sources.f"
+        filelist.write_bytes(raw)
+        plan = {**selected_definition, "target": "memory", "source_target": "memory",
+                "sources": [str(self.tb)], "includes": [], "defines": [],
+                "identity": identity}
+        (directory / "plan.json").write_text(json.dumps(plan))
+        archive = archive_selected_filelist(
+            self.root, "memory", definition, plan, filelist, directory=directory)
+        snapshot_rel = snapshot.relative_to(self.root)
+        self.assertEqual(archive["generated_sha256"][snapshot_rel.as_posix()],
+                         effective["sha256"])
+        staged = self.root / archive["archive"] / snapshot_rel
+        self.assertEqual(staged.read_bytes(), snapshot_bytes)
+        staged.write_bytes(b"stale or tampered bytes")
+        with self.assertRaisesRegex(ValueError, "collateral mismatch"):
+            verify_selected_archive(self.root, "memory", definition, directory=directory)
 
     def test_archive_preserves_exact_generated_top_and_source_hashes(self):
         value = self.make_archive()
@@ -122,6 +160,17 @@ class SelectedRtlArchiveTests(unittest.TestCase):
         self.definition.pop("top")
         self.plan.pop("top")
         self.plan["engine"] = self.definition["engine"] = "xezim-compile"
+        from test_identity import selected
+        from run_workspace import reserve_run
+        self.prepare_identity_sources()
+        raw = self.filelist.read_bytes()
+        self.filelist.unlink()
+        self.out.rmdir()
+        self.plan["identity"] = selected("example", self.definition, filelist_bytes=raw,
+                                         root=self.root, run_id="local-012345abcdef")
+        self.out = reserve_run(self.root / ".tools/runs", self.plan["identity"])
+        self.filelist = self.out / "sources.f"
+        self.filelist.write_bytes(raw)
         network = self.root / "gen/noc/floonoc/noc_top.sv"
         network.parent.mkdir(parents=True)
         network.write_text("module noc_top; endmodule\n")
@@ -133,7 +182,9 @@ class SelectedRtlArchiveTests(unittest.TestCase):
         self.plan["selected_networks"] = {
             "local_data": {"top": "noc_top", "filelist": str(compiled)}
         }
-        value = self.make_archive()
+        (self.out / "plan.json").write_text(json.dumps(self.plan))
+        value = archive_selected_filelist(self.root, "example", self.definition,
+                                          self.plan, self.filelist, directory=self.out)
         self.assertIsNone(value["compiled_top"])
         self.assertIsNone(value["selected_soc_top"])
         self.assertEqual(value["source_count"], 4)

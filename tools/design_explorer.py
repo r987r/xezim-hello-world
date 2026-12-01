@@ -14,6 +14,15 @@ from pathlib import Path
 
 import yaml
 
+try:
+    from .ddr_split_workspace import DDR_MONITOR_CATALOG
+    from .run_workspace import (uses_canonical_ddr_split,
+                                uses_canonical_generated_firmware_workspace)
+except ImportError:
+    from ddr_split_workspace import DDR_MONITOR_CATALOG
+    from run_workspace import (uses_canonical_ddr_split,
+                               uses_canonical_generated_firmware_workspace)
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -122,7 +131,12 @@ def catalog(root: Path = ROOT, *, verification_reports: dict[str, Path] | None =
         actors_file = axi.get("actors")
         actors = {}
         actor_catalog_status = "not_declared"
-        if actors_file:
+        if (actors_file == "variant/manifest.json"
+                and uses_canonical_generated_firmware_workspace(name, test)):
+            # A declaration-only explorer has no selected run. Only the
+            # original run report binds this variant's generated actors.
+            actor_catalog_status = "runtime_generated_not_available"
+        elif actors_file:
             # Some positive regression variants (e.g. chip-cpu-dma) generate
             # their actor manifest only when that particular test executes.
             # Keep the profile visible without falsely claiming its runtime
@@ -145,7 +159,12 @@ def catalog(root: Path = ROOT, *, verification_reports: dict[str, Path] | None =
                 actor_catalog_status = "loaded_checked_in" if not generated_runtime else "loaded_runtime_generated"
         monitors = []
         monitor_catalog_status = "not_declared"
-        if axi.get("catalog"):
+        if (uses_canonical_ddr_split(name, test)
+                and axi.get("catalog") == DDR_MONITOR_CATALOG):
+            # Report from the selected DDR simulation, not this source-only
+            # explorer, owns the generated LiteDRAM monitor catalog.
+            monitor_catalog_status = "opt_in_runtime_generated_not_available"
+        elif axi.get("catalog"):
             candidate = (root / axi["catalog"]).resolve()
             generated_runtime = (candidate.is_relative_to((root / ".tools/regression").resolve())
                                  and candidate.is_relative_to(root.resolve()))
@@ -334,21 +353,37 @@ def difference(before: dict, after: dict) -> dict:
 
 
 
-def selected_variant_diff(root_before: Path, profile_before: str,
-                          root_after: Path, profile_after: str) -> dict:
-    """Source-only comparison of two independently verified selected runs."""
+def source_text_diff(before: Path, after: Path, fromfile: str, tofile: str) -> dict:
+    """Bounded text comparison shared by the offline and published explorers."""
     from difflib import unified_diff
-    from selected_rtl_provenance import verify_selected_archive
 
-    def read(root, profile):
+    if max(before.stat().st_size, after.stat().st_size) > 2000000:
+        raise ValueError("RTL top too large for bounded text review")
+    lines = list(unified_diff(
+        before.read_text().splitlines(), after.read_text().splitlines(),
+        fromfile=fromfile, tofile=tofile, lineterm=""))
+    return {"changed": bool(lines), "diff_lines": lines[:500],
+            "truncated": len(lines) > 500, "total": len(lines)}
+
+
+def selected_variant_diff(root_before: Path, profile_before: str,
+                          root_after: Path, profile_after: str, *,
+                          before_workspace: Path | None = None,
+                          after_workspace: Path | None = None) -> dict:
+    """Source-only comparison of two independently verified selected runs."""
+    from selected_rtl_provenance import explicit_files_review, verify_selected_archive
+
+    def read(root, profile, workspace):
         root = Path(root).resolve()
         tests = yaml.safe_load((root / "config/regression.yaml").read_text())["tests"]
         if profile not in tests:
             raise ValueError("unknown selected RTL profile")
-        return root, verify_selected_archive(root, profile, tests[profile])
+        explicit = explicit_files_review(root, profile, tests[profile], workspace)
+        verified = explicit[1] if explicit is not None else verify_selected_archive(root, profile, tests[profile])
+        return root, verified
 
-    root_a, a = read(root_before, profile_before)
-    root_b, b = read(root_after, profile_after)
+    root_a, a = read(root_before, profile_before, before_workspace)
+    root_b, b = read(root_after, profile_after, after_workspace)
 
     def hashes(field):
         before, after = a.get(field, {}), b.get(field, {})
@@ -366,14 +401,8 @@ def selected_variant_diff(root_before: Path, profile_before: str,
         path_b = root_b / b["archive"] / top_after
         if not path_a.is_file() or not path_b.is_file():
             raise ValueError("missing verified generated SoC top")
-        if max(path_a.stat().st_size, path_b.stat().st_size) > 2000000:
-            raise ValueError("RTL top too large for bounded text review")
-        differences = list(unified_diff(
-            path_a.read_text().splitlines(), path_b.read_text().splitlines(),
-            fromfile=profile_before + "/" + top_before,
-            tofile=profile_after + "/" + top_after, lineterm=""))
-        rtl = {"changed": bool(differences), "diff_lines": differences[:500],
-               "truncated": len(differences) > 500, "total": len(differences)}
+        rtl = source_text_diff(path_a, path_b, profile_before + "/" + top_before,
+                               profile_after + "/" + top_after)
     # Compare source-selected compiler/variant semantics rather than
     # per-invocation identity or review-stage manifest self hashes. This
     # captures selected RTL topology/backend changes that a text diff alone
@@ -444,16 +473,19 @@ def main():
     parser.add_argument("--selected-after", metavar="PROFILE")
     parser.add_argument("--before-root", type=Path)
     parser.add_argument("--after-root", type=Path)
+    parser.add_argument("--before-files-workspace", type=Path)
+    parser.add_argument("--after-files-workspace", type=Path)
     parser.add_argument("--format", choices=("json", "markdown"), default="json")
     parser.add_argument("--verification-report", action="append", default=[], metavar="PROFILE=JSON",
                         help="import hdl-kgraph query uvm --json output; do not treat as runtime truth")
     args = parser.parse_args()
-    if args.selected_before or args.selected_after:
+    if any((args.selected_before, args.selected_after, args.before_files_workspace, args.after_files_workspace)):
         if not args.selected_before or not args.selected_after or args.diff:
             parser.error("selected comparison needs two profiles without --diff")
         result = selected_variant_diff(
             args.before_root or args.root, args.selected_before,
-            args.after_root or args.root, args.selected_after)
+            args.after_root or args.root, args.selected_after,
+            before_workspace=args.before_files_workspace, after_workspace=args.after_files_workspace)
         output = (selected_variant_markdown(result) if args.format == "markdown"
                   else json.dumps(result, indent=2) + "\n")
         if args.output:

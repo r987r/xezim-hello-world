@@ -31,7 +31,7 @@ Prefer existing public AXI, SRAM, DMA, NoC, CPU, BFM and controller IP. Add
 only small, explicit, reviewed glue needed for a real protocol boundary.
 Never invent a custom bus fabric, SRAM or AXI VIP simply because it is easy.
 
-**Do not claim a full combined SoC pass from separate NoC, DMA, Ethernet, PCIe or DDR RTL tests.** `config/soc.yaml` describes topology, not proof that every optional IP or PHY is instantiated in the same tested variant. The default `gen/chip/soc_top.sv` contains CPU, SRAM/reset and memory stand-ins; opt-in iDMA, PCIe, Ethernet and LiteDRAM builds have separate evidence. CPU0 C polling-based DMA is verified; interrupt service, true HBM and analog PHYs remain separate. See [architecture](docs/architecture.md) and [open integration epic](https://github.com/r987r/xezim-hello-world/issues/34).
+**Do not claim a full combined SoC pass from separate NoC, DMA, Ethernet, PCIe or DDR RTL tests.** `config/soc.yaml` describes topology, not proof that every optional IP or PHY is instantiated in the same tested variant. The default `gen/chip/soc_top.sv` contains CPU, SRAM/reset and memory stand-ins; opt-in iDMA, PCIe, Ethernet and LiteDRAM builds have separate evidence. CPU0 C polling-based DMA is verified; interrupt service, true HBM and analog PHYs remain separate. See [architecture](docs/architecture.md) and [completed functional MVP](https://github.com/r987r/xezim-hello-world/issues/34).
 
 Unified region allocation: `sw/common/memory_pool.[ch]` owns the
 physical SRAM, DDR and HBM allocator and `tools/memory_plan.py` independently
@@ -299,6 +299,46 @@ stand-ins, negative missing-CPU check and simulator limits. Firmware must
 execute on the real CPUs; the host never drives CPU result mailboxes.
 CPU0 C-launched DMA with bounded status polling is an existing independent regression; do not repeat it as pending. Real CPU IRQ service and same-run Ethernet/DDR/PCIe acceptance are separately tracked in #47 and #34. Preserve the existing bus-driven cold-boot proof. HBM/DDR
 controller/PHY integration is a separate stage.
+
+## New protocol/controller support: complete-path acceptance
+
+A new PCIe, DDR/DFI, Ethernet, CSR, NoC or future protocol feature is **not**
+finished when its RTL, generated RDL, decoder or isolated test first passes.
+Review the *entire* path before claiming closure:
+
+1. **Source/RTL:** selected IP and generated outputs are pinned, selected
+   variant has real pins/clock/reset, and the expected operation is observed
+   at a true protocol boundary; an intended action or register declaration
+   alone is not runtime evidence.
+2. **Test/CI:** config-driven scenario and directed + negative checking use
+   canonical INIT/RUN/CHECK; the workflow fails if a required monitor, byte
+   compare, completion or capture is missing. Upload original
+   `protocol-transactions.json` explicitly (or use the canonical
+   `.tools/regression/` archive) alongside source/run identity and log.
+3. **Publisher:** keep `tools/publish_site.py` generic. Its artifact
+   discovery, ZIP selection, source/attempt validation and quarantine must
+   accept new protocol sources without a controller-name allowlist.
+   Standalone captures without canonical result.json are **OBSERVED only**,
+   never full-chip PASS. Publish from trusted main/merged-PR CI, not an
+   unmerged PR pretending to be deployed Pages.
+4. **UI/docs:** the existing Test Runs unified transaction filter and
+   source-native detail panel must show new operation types and fields,
+   with links to original captures, SHA and clock domain. Verify via
+   generated site tests. No second per-IP results website or guessed
+   cross-clock timeline.
+5. **Regression tests:** exercise producer → workflow artifact → selective
+   ZIP extraction → verified publisher → Test Runs viewer for the new source,
+   plus missing/dirty/wrong-SHA/wrong-attempt/incomplete negative tests.
+   DDR4 mode-register fields require real captured DFI MRS and its
+   independently reconciled scoreboard, not merely SystemRDL definitions.
+6. **Before final review/merge:** compare the long-running PR against current
+   `main`, merge new work in both directions at the source level, resolve
+   overlaps instead of overwriting newer DDR/PCIe/Ethernet support, and rerun
+   *exact merged-head* CI. Do not close a broad issue from several unrelated
+   green unit tests or a page that has never been publicly deployed.
+
+See [protocol reports](docs/protocol-run-reports.md) and
+[Pages publication](docs/publication.md) for the generic ABI and safety rules.
 
 ## Documentation maintenance
 

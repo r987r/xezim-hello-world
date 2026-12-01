@@ -17,6 +17,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -26,21 +27,27 @@ from markdown_it import MarkdownIt
 import yaml
 
 from axi_report import render_report
+from run_page_chrome import decorate_run_pages
+from report_transport import asset_link, compressed_assets, compress_originals, reader as capture_reader
+import project_boot_evidence as boot_evidence
+import pcie_connected_publication as connected
 from protocol_report import render as render_protocol_report
 from test_flow_report import render_summary as render_test_flow
 from test_intent import (catalog as intended_flow_catalog, plan as intended_flow_plan,
                          render as render_intended_flow, validate_snapshot)
 
 ROOT=Path(__file__).resolve().parents[1]
+SELECTED_RTL_MANIFEST='selected-rtl-manifest.json'
 FILES={'result.json','plan.json','sources.f','simulation.log','build.log','results.xml',
        'axi-transactions.json','axi-events.jsonl',
        'protocol-transactions.json','protocol-events.jsonl','memory-operations.json',
        'test-flow.json','test-flow-events.jsonl','traffic-latency.json',
-       'ddr-native-csr-map.json','ddr4_fullchip_evidence.json',
+       'ddr-native-csr-map.json','ddr4_fullchip_evidence.json','ddr4_mrs_evidence.json',
        'planned-flow.json','memory-lifetimes.json','scenario-execution.json','scenario-plan.json',
        'variant-connectivity.json','variant-topology.json','variant-chip-manifest.json',
        'selected-test-plan.json','runner-events.json','selected-flow-correlation.json',
-       'identity.json','fabric-benchmark-plan.json','fabric-benchmark-evidence.json'}
+       'identity.json','fabric-benchmark-plan.json','fabric-benchmark-evidence.json',
+       SELECTED_RTL_MANIFEST}
 
 
 def dump(path,data):
@@ -87,7 +94,8 @@ class GitHub:
         return site
 
 
-def extract_archive(data,destination,config,digest=None,*,evidence_only=False):
+def extract_archive(data,destination,config,digest=None,*,evidence_only=False,
+                    allowed_files=None, flat_archive=True):
     """Verify CI ZIP provenance and safely extract only useful regression evidence.
 
     Simulator object directories can be >1 GiB even for a small test.
@@ -107,6 +115,11 @@ def extract_archive(data,destination,config,digest=None,*,evidence_only=False):
             mode=info.external_attr>>16
             if path.is_absolute() or '..' in path.parts or '\\' in info.filename or stat.S_ISLNK(mode):
                 raise ValueError('unsafe CI archive member')
+            if allowed_files is not None:
+                if (flat_archive and path.parts != (path.name,)) or path.name not in allowed_files:
+                    raise ValueError('unexpected file in project boot archive')
+                if any(previous.filename == info.filename for previous in selected):
+                    raise ValueError('duplicate file in project boot archive')
             if evidence_only:
                 # Reject simulator products and previously generated HTML: the
                 # trusted Pages builder re-renders reports from checked JSON.
@@ -221,6 +234,10 @@ FABRIC_EXCLUDED_PREFIXES = (
 FABRIC_EXCLUDED_FILES = {
     'README.md', 'AGENTS.md', 'tools/publish_site.py',
     'tools/fabric_report.py', 'tools/templates/site.html',
+    # Project scaffolding and the separate native Verilator boot receipt
+    # are not imported by the controlled Cocotb AXI latency benchmark.
+    'tools/project_scaffold.py', 'tools/project_smoke.py',
+    'tools/project_boot_evidence.py',
     'tools/templates/run_report.html',
     # Generation-control metadata is not an executable simulation input.
     # The benchmark's make check-generated gate verifies generated outputs,
@@ -350,8 +367,10 @@ def discover_test_workflows(root=ROOT):
     """Auto-discover CI checks and their canonical regression artifacts.
 
     Test workflows with no canonical results are still included in workflow
-    history (status-only). Only workflows explicitly uploading regression
-    paths can contribute per-target reports; no invented result.json files.
+    history (status-only). Discover *any* explicitly archived versioned
+    protocol capture by filename, without PCIe/DDR/Ethernet exceptions.
+    Canonical regression artifacts still require their original result.json;
+    a capture-only artifact never becomes a synthetic regression PASS.
     """
     producers={}
     for file in sorted((root/".github/workflows").glob("*.yml")):
@@ -374,13 +393,27 @@ def discover_test_workflows(root=ROOT):
                 if not str(step.get("uses", "")).startswith("actions/upload-artifact@"):
                     continue
                 opts=step.get("with") or {}
-                if ".tools/regression/" in str(opts.get("path", "")):
-                    artifacts.append(str(opts.get("name", "")))
+                paths=str(opts.get("path", ""))
+                # Keep both canonical-only DMA producer archives and
+                # generic protocol captures visible without legacy mirrors.
+                if (".tools/regression/" in paths
+                        or ".tools/runs/" in paths
+                        or "protocol-transactions.json" in paths):
+                    name=str(opts.get("name", ""))
+                    if name:
+                        artifacts.append(name)
         if artifacts or is_test:
             producers[file.name]={"file":file.name,
                                   "label":str(workflow.get("name") or file.stem),
                                   "artifacts":artifacts}
     return producers
+
+def collection_run_key(run):
+    run_id,attempt=run.get('id'),run.get('run_attempt',1)
+    if type(run_id) is not int or type(attempt) is not int or min(run_id,attempt) < 1:
+        raise ValueError('invalid Actions run ID or attempt')
+    return f'{run_id}-{attempt}'
+
 
 def select_workflow_runs(client, producers, merged_heads, history, *, max_pages=10):
     """Collect recent trusted history for EACH test workflow independently.
@@ -394,6 +427,7 @@ def select_workflow_runs(client, producers, merged_heads, history, *, max_pages=
     selected={name:[] for name in producers}
     notes=[]
     for name in producers:
+        seen={}
         # The workflow file is a repository-controlled filename, not a URL
         # from an artifact or an Actions response.
         workflow_id=urllib.parse.quote(name, safe="")
@@ -410,6 +444,15 @@ def select_workflow_runs(client, producers, merged_heads, history, *, max_pages=
                 run=dict(raw)
                 if merged_pr is not None:
                     run["verified_merged_pr"]=merged_pr
+                # Offset pagination can repeat a run while more runs arrive.
+                # It still consumes one slot, never another cache directory.
+                identity=(collection_run_key(run),run.get("head_sha"),run.get("head_branch"),
+                          run.get("event"),merged_pr)
+                if run["id"] in seen:
+                    if seen[run["id"]] != identity:
+                        raise ValueError('conflicting duplicate Actions run identity')
+                    continue
+                seen[run["id"]]=identity
                 selected[name].append(run)
                 if len(selected[name]) >= history:
                     break
@@ -478,6 +521,66 @@ def verify_archived_identity(source_dir, plan, result, target, run):
     return selected
 
 
+def archived_selected_rtl_manifest(source_dir, plan, identity, run):
+    """Require the optional compiler manifest to match the original run inputs."""
+    from runtime_contract import digest
+
+    manifest=source_dir/SELECTED_RTL_MANIFEST
+    if not manifest.exists() and not manifest.is_symlink():
+        return None
+    prefix=f"ci-{run['id']}-a{run.get('run_attempt',1)}-"
+    if manifest.is_symlink() or not manifest.is_file() or not identity:
+        raise ValueError('compiler manifest must accompany an original run identity')
+    if not identity['run_id'].startswith(prefix):
+        raise ValueError('compiler manifest identity is not bound to this CI attempt')
+    recorded=json.loads(manifest.read_text())
+    selected=plan.get('selected_source_manifest')
+    if not isinstance(recorded,dict) or not isinstance(selected,dict):
+        raise ValueError('missing compiler manifest plan reference')
+    content={key:value for key,value in recorded.items() if key!='manifest_sha256'}
+    if (type(recorded.get('schema_version')) is not int
+            or recorded['schema_version']!=1
+            or recorded.get('evidence')!='selected_filelist_and_copied_generated_inputs_not_elaborated_or_observed'
+            or recorded.get('manifest_sha256')!=digest(content)):
+        raise ValueError('compiler manifest failed its integrity check')
+    expected_filelist=identity['selection'].get('filelist_sha256')
+    filelist=source_dir/'sources.f'
+    if (recorded.get('profile')!=plan.get('target')
+            or recorded.get('identity_sha256')!=identity['identity_sha256']
+            or recorded.get('config_sha256')!=identity['config_sha256']
+            or recorded.get('compiled_top')!=plan.get('top')
+            or not expected_filelist
+            or recorded.get('filelist_sha256')!=expected_filelist
+            or filelist.is_symlink() or not filelist.is_file()
+            or hashlib.sha256(filelist.read_bytes()).hexdigest()!=expected_filelist):
+        raise ValueError('compiler manifest does not match run identity, top or filelist')
+    if any(recorded.get(key)!=plan.get(key,[]) for key in ('includes','defines','args')):
+        raise ValueError('compiler manifest flags or arguments differ from the original plan')
+    fields=('includes','defines','args','source_sha256','include_headers_sha256',
+            'filelist_sha256','network_filelists','config_sha256','generated_sha256')
+    projection={key:recorded[key] for key in fields}
+    projection.update(engine=plan['engine'],top=plan.get('top'),
+                      source_target=plan['source_target'],firmware_mode=plan.get('firmware_mode'))
+    compiler_sha=digest(projection)
+    declared_path=PurePosixPath(selected.get('path',''))
+    expected_archive=declared_path.parent/'selected-rtl'/compiler_sha[:20]
+    if (declared_path.is_absolute() or '..' in declared_path.parts
+            or declared_path.name!=SELECTED_RTL_MANIFEST
+            or recorded.get('archive')!=expected_archive.as_posix()
+            or recorded.get('compiler_input_sha256')!=compiler_sha
+            or selected.get('compiler_input_sha256')!=compiler_sha):
+        raise ValueError('compiler manifest differs from the selected plan fingerprint')
+    sources=recorded['source_sha256']
+    top=recorded.get('selected_soc_top')
+    count=recorded.get('source_count')
+    if (not isinstance(sources,dict) or type(count) is not int or not sources
+            or len(sources)!=count or (top is not None and
+                (not isinstance(top,str) or top not in sources))):
+        raise ValueError('invalid compiler manifest source inventory')
+    return {'path':SELECTED_RTL_MANIFEST,'compiler_input_sha256':compiler_sha,
+            'source_count':count,'selected_soc_top':top}
+
+
 def invalid_artifact_identity_provenance(artifact_folder, run):
     """Quarantine an entire incomplete identity archive, not the whole site.
 
@@ -534,8 +637,314 @@ def invalid_artifact_trace_provenance(artifact_folder, run):
     return None
 
 
-def collect(client,config,destination):
-    destination.mkdir(parents=True,exist_ok=True)
+def collect_project_boot(client, config, folder, run, artifact, projects,
+                         site_sha, tree_cache, verified_cache):
+    """Admit only bounded, original native boot output from trusted CI."""
+    match=re.fullmatch(r'project-boot-([a-z][a-z0-9_]*)-([0-9]+)-([0-9]+)', artifact["name"])
+    project=projects.get(match[1]) if match else None
+    if not project:
+        raise ValueError("unknown project identity")
+    if not run.get("verified_merged_pr") and (run.get("head_branch") != "main"
+            or run.get("event") != "workflow_dispatch"
+            or (run.get("head_repository") or {}).get("full_name") != client.repository):
+        raise ValueError("project boot run is not main or an exact merged PR")
+    digest=artifact.get("digest") or ""
+    if (artifact.get("expired") or artifact.get("size_in_bytes", 0) > 8 * 1024**2
+            or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest)):
+        raise ValueError("project boot archive expired, oversized or missing digest")
+    artifact_id=artifact.get("id")
+    if type(artifact_id) is not int or artifact_id < 1:
+        raise ValueError("invalid project boot artifact ID")
+    target=folder/f"project-boot-{artifact_id}"
+    if target.exists():
+        shutil.rmtree(target)
+    try:
+        raw=download_current_artifact(client,artifact_id)
+        target.mkdir()
+        limits=dict(config, max_archive_mib=min(config['max_archive_mib'],8),
+                    max_expanded_mib=min(config['max_expanded_mib'],32))
+        extract_archive(raw,target,limits,digest,allowed_files=boot_evidence.FILES)
+        result=boot_evidence.validate(target,project,run,artifact["name"])
+        tested_sha=result["tested_sha"]
+        if not verified_pr_test_commit(client,run,tested_sha,verified_cache):
+            raise ValueError("project boot source commit mismatch")
+        record=dict(project_id=project["id"], config_sha256=project["config_sha256"],
+                    status=result["status"], tested_sha=tested_sha,
+                    cpu_count=result["cpu_count"], filelist_sha256=result["filelist_sha256"],
+                    run_id=run["id"], attempt=run.get("run_attempt",1),
+                    run_url=f'https://github.com/{client.repository}/actions/runs/{run["id"]}')
+        if tested_sha != site_sha and verified_pr_tree_equivalent(
+                client,run,tested_sha,site_sha,tree_cache):
+            record["equivalent_site_sha"]=site_sha
+        dump(target/'verified-boot.json',record)
+    except (ValueError,OSError,zipfile.BadZipFile):
+        shutil.rmtree(target,ignore_errors=True)
+        raise
+
+
+def collect_connected(client, config, folder, run, artifact, jobs, verified_cache):
+    """Use the provider digest and original dedicated job, never a synthetic result."""
+    if (artifact.get('name') != f"pcie-connected-memory-{run['id']}"
+            or not (run.get('verified_merged_pr') or (
+                run.get('head_branch') == 'main' and run.get('event') == 'workflow_dispatch'
+                and (run.get('head_repository') or {}).get('full_name') == client.repository))):
+        raise ValueError('connected artifact is not from a trusted exact run')
+    digest = artifact.get('digest') or ''
+    expiry = datetime.fromisoformat(artifact.get('expires_at', '').replace('Z', '+00:00'))
+    if (artifact.get('expired') is not False or expiry <= datetime.now(timezone.utc)
+            or not 0 < artifact.get('size_in_bytes', 0) <= 1024**2
+            or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest)):
+        raise ValueError('expired, oversized or unhashed connected artifact')
+    artifact_id = artifact.get('id')
+    if type(artifact_id) is not int or artifact_id < 1:
+        raise ValueError('invalid connected artifact ID')
+    job_id = connected.require_job(run, jobs)
+    def read_tracked(path, sha):
+        source = client.request(f'/repos/{client.repository}/contents/{path}?ref={sha}')
+        raw = base64.b64decode(''.join(source['content'].split()), validate=True)
+        if (source.get('type') != 'file' or source.get('path') != path
+                or source.get('encoding') != 'base64' or len(raw) > 1024**2
+                or hashlib.sha1(f'blob {len(raw)}\0'.encode()+raw).hexdigest() != source.get('sha')):
+            raise ValueError('unverified connected tracked inputs')
+        return raw
+    target = folder/f'connected-artifact-{artifact_id}'
+    raw = download_current_artifact(client, artifact_id)
+    target.mkdir()
+    try:
+        extract_archive(raw, target, dict(config, max_archive_mib=min(1, config['max_archive_mib']),
+                        max_expanded_mib=min(4, config['max_expanded_mib'])), digest,
+                        allowed_files=connected.FILES, flat_archive=False)
+        record = connected.validate(target, run, read_tracked, lambda sha: verified_pr_test_commit(
+            client, run, sha, verified_cache))
+        dump(target/'verified-connected.json', dict(record, job_id=job_id,
+             artifact_id=artifact_id, expires_at=expiry.isoformat(), archive_digest=digest))
+    except (ValueError, TypeError, KeyError, AttributeError, OSError, zipfile.BadZipFile):
+        shutil.rmtree(target, ignore_errors=True)
+        raise
+
+
+class ArtifactUnavailable(ValueError):
+    """The provider no longer exposes an artifact it just listed."""
+
+
+def download_current_artifact(client, artifact_id):
+    try:
+        return client.request(f'/repos/{client.repository}/actions/artifacts/{artifact_id}/zip',
+                              binary=True)
+    except urllib.error.HTTPError as exc:
+        if exc.code in (404, 410):
+            raise ArtifactUnavailable('expired or removed during collection') from exc
+        raise
+
+
+def owned_collection_entry(path):
+    """Recognize this collector's cache metadata, not arbitrary numeric directories."""
+    def read_metadata(file):
+        if file.is_symlink() or not file.is_file():
+            return None
+        try:
+            data=json.loads(file.read_text())
+        except (ValueError, OSError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    if path.name=='collection.json':
+        data=read_metadata(path)
+        return (data is not None and set(data)=={'notes'} and isinstance(data['notes'],list)
+                and all(isinstance(note,str) for note in data['notes']))
+    if path.is_symlink() or not path.is_dir() or not re.fullmatch(r'[1-9][0-9]*-[1-9][0-9]*',path.name):
+        return False
+    run=read_metadata(path/'run.json')
+    workflow=read_metadata(path/'workflow.json')
+    try:
+        run_key=collection_run_key(run) if run is not None else None
+    except ValueError:
+        return False
+    return (workflow is not None and path.name==run_key
+            and isinstance(workflow.get('file'),str)
+            and run.get('path')==f".github/workflows/{workflow['file']}"
+            and isinstance(workflow.get('label'),str)
+            and isinstance(workflow.get('artifacts'),list))
+
+
+def replace_collection_cache(destination, snapshot, backup):
+    """Commit one complete refresh; caller must keep concurrent cache readers quiescent."""
+    if destination.is_symlink():
+        raise ValueError('evidence cache must not be a symlink')
+    destination.mkdir(exist_ok=True)
+    owned={path.name:path for path in destination.iterdir() if owned_collection_entry(path)}
+    incoming=sorted(snapshot.iterdir(),key=lambda path:(path.name=='collection.json',path.name))
+    for source in incoming:
+        target=destination/source.name
+        if source.name not in owned and (target.exists() or target.is_symlink()):
+            raise ValueError(f'unowned path collides with evidence cache: {target}')
+    moved=[]
+    installed=[]
+    try:
+        for path in owned.values():
+            saved=path.rename(backup/path.name)
+            moved.append((saved,path))
+        for source in incoming:
+            target=source.rename(destination/source.name)
+            installed.append((target,source))
+    except OSError:
+        for target,source in reversed(installed):
+            target.rename(source)
+        for saved,path in reversed(moved):
+            saved.rename(path)
+        raise
+
+
+def collect_legacy_comparisons(client, config, snapshot, seed, notes):
+    """Carry only the bounded, previously published original legacy routes."""
+    reports=seed['reports']
+    production=seed['production']
+    sha=re.compile(r'[a-f0-9]{40}')
+    digest=re.compile(r'sha256:[a-f0-9]{64}')
+    if (seed['repository']!=client.repository or type(production['run_id']) is not int
+            or production['run_id']<1 or not sha.fullmatch(production['source_sha'])
+            or not re.fullmatch(r'[a-f0-9]{64}',production['site_index_sha256'])
+            or not isinstance(reports,list) or len(reports)>4):
+        raise ValueError('invalid or oversized legacy comparison inventory')
+    run_keys=set()
+    artifact_ids=set()
+    result_rows=[]
+    for report in reports:
+        run_id,attempt,artifact_id=(report[k] for k in ('run_id','attempt','artifact_id'))
+        path=re.fullmatch(r'runs/([1-9][0-9]*)-([1-9][0-9]*)/([a-z][a-z0-9-]*)/report[.]html',
+                          report['report_path'])
+        if (not path or any(type(i) is not int or i<1 for i in
+                            (run_id,attempt,artifact_id,report['merged_pr']))
+                or path.group(1,2)!=(str(run_id),str(attempt))
+                or not re.fullmatch(r'[.]github/workflows/[a-zA-Z0-9_.-]+[.]yml',report['workflow'])
+                or not re.fullmatch(r'[a-zA-Z0-9_.-]+',report['artifact_name'])
+                or not sha.fullmatch(report['head_sha']) or not sha.fullmatch(report['tested_sha'])
+                or not digest.fullmatch(report['artifact_digest'])
+                or run_id in run_keys or artifact_id in artifact_ids):
+            raise ValueError('invalid or duplicate original legacy report coordinates')
+        run_keys.add(run_id)
+        artifact_ids.add(artifact_id)
+        folder=snapshot/f'{run_id}-{attempt}'
+        # A currently selected producer already admitted this exact digest.
+        metadata=folder/f'artifact-{artifact_id}.json'
+        if metadata.is_file():
+            if json.loads(metadata.read_text()).get('digest')!=report['artifact_digest']:
+                raise ValueError('current and retained legacy artifact digests disagree')
+            continue
+        result_rows.append((report,path[3],folder))
+    if not result_rows:
+        return
+    api=f'/repos/{client.repository}'
+    deployed=client.request(f'{api}/actions/runs/{production["run_id"]}')
+    if (deployed.get('id')!=production['run_id']
+            or deployed.get('path')!='.github/workflows/pages.yml'
+            or deployed.get('head_sha')!=production['source_sha']
+            or deployed.get('head_branch')!='main' or deployed.get('event')!='workflow_dispatch'
+            or deployed.get('status')!='completed' or deployed.get('conclusion')!='success'
+            or (deployed.get('repository') or {}).get('full_name')!=client.repository):
+        raise ValueError('legacy inventory is not from a verified production Pages run')
+    zip_bytes=0
+    expanded_bytes=0
+    for report,target,folder in result_rows:
+        run_id,attempt,artifact_id=(report[k] for k in ('run_id','attempt','artifact_id'))
+        try:
+            run=client.request(f'{api}/actions/runs/{run_id}/attempts/{attempt}')
+            artifact=client.request(f'{api}/actions/artifacts/{artifact_id}')
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (404,410):
+                raise
+            notes.append(f'Legacy comparison {run_id}-{attempt}: original run or artifact no longer offered')
+            continue
+        if (run.get('id')!=run_id or run.get('run_attempt')!=attempt
+                or run.get('path')!=report['workflow'] or run.get('head_sha')!=report['head_sha']
+                or run.get('event')!='pull_request' or run.get('status')!='completed'
+                or (run.get('repository') or {}).get('full_name')!=client.repository
+                or (run.get('head_repository') or {}).get('full_name')!=client.repository
+                or artifact.get('id')!=artifact_id or artifact.get('name')!=report['artifact_name']
+                or artifact.get('digest')!=report['artifact_digest']
+                or (artifact.get('workflow_run') or {}).get('id')!=run_id):
+            raise ValueError('original legacy run or artifact identity mismatch')
+        if artifact.get('expired') is True:
+            notes.append(f'Legacy comparison {run_id}-{attempt}: original artifact expired')
+            continue
+        if artifact.get('expired') is not False:
+            raise ValueError('original legacy artifact expiry could not be verified')
+        size=artifact.get('size_in_bytes')
+        if type(size) is not int or not 0<size<=1024**2-zip_bytes:
+            raise ValueError('legacy comparison ZIP budget exceeded')
+        pr=client.request(f'{api}/pulls/{report["merged_pr"]}')
+        head=pr.get('head') or {}
+        base=pr.get('base') or {}
+        if (not pr.get('merged_at') or pr.get('number')!=report['merged_pr']
+                or head.get('sha')!=report['head_sha'] or head.get('ref')!=run.get('head_branch')
+                or base.get('ref')!='main'
+                or (base.get('repo') or {}).get('full_name')!=client.repository):
+            raise ValueError('original legacy run was not verified as merged to main')
+        run['verified_merged_pr']=report['merged_pr']
+        if not verified_pr_test_commit(client,run,report['tested_sha']):
+            raise ValueError('original legacy tested SHA is not attested by its merged PR')
+        run['verified_tested_shas']=[report['tested_sha']]
+        try:
+            raw=download_current_artifact(client,artifact_id)
+        except ArtifactUnavailable:
+            notes.append(f'Legacy comparison {run_id}-{attempt}: original artifact no longer offered')
+            continue
+        if len(raw)!=size:
+            raise ValueError('original legacy artifact size mismatch')
+        zip_bytes+=len(raw)
+        # The seed must refer to one original report, never a bundled artifact
+        # that could silently admit another test or a new canonical result.
+        path=folder/f'artifact-{artifact_id}'
+        path.mkdir(parents=True)
+        limits=dict(config,max_archive_mib=min(config['max_archive_mib'],1),
+                    max_expanded_mib=min(config['max_expanded_mib'],8))
+        extract_archive(raw,path,limits,report['artifact_digest'],evidence_only=True)
+        expanded_bytes+=sum(f.stat().st_size for f in path.rglob('*') if f.is_file())
+        if expanded_bytes>8*1024**2:
+            raise ValueError('legacy comparison expanded budget exceeded')
+        results=list(path.rglob('result.json'))
+        traces=list(path.rglob('protocol-transactions.json'))
+        if len(results)!=1 or len(traces)!=1 or results[0].parent!=traces[0].parent:
+            raise ValueError('legacy comparison archive must contain one original result and capture')
+        result=json.loads(results[0].read_text())
+        plan=json.loads((results[0].parent/'plan.json').read_text())
+        trace_run=json.loads(traces[0].read_text())['run']
+        if (result.get('target')!=target or trace_run.get('target')!=target
+                or trace_run.get('commit')!=report['tested_sha']
+                or results[0].parent.name not in (target,path.name)
+                or verify_archived_identity(results[0].parent,plan,result,target,run) is not None
+                or invalid_artifact_trace_provenance(path,run)):
+            raise ValueError('legacy comparison original capture failed source or route verification')
+        if not (folder/'run.json').is_file():
+            dump(folder/'run.json',run)
+            dump(folder/'workflow.json',{'file':Path(report['workflow']).name,
+                 'label':run['name'],'artifacts':[report['artifact_name']]})
+        else:
+            active=json.loads((folder/'run.json').read_text())
+            if (active.get('head_sha')!=run['head_sha']
+                    or active.get('verified_merged_pr')!=run['verified_merged_pr']):
+                raise ValueError('refresh disagrees with original legacy run provenance')
+            active['verified_tested_shas']=sorted(set(active.get('verified_tested_shas',[])) |
+                                                  {report['tested_sha']})
+            dump(folder/'run.json',active)
+        dump(folder/f'artifact-{artifact_id}.json',dict(artifact,retained_legacy_path=report['report_path']))
+
+
+def collect(client,config,destination,legacy_seed=None):
+    destination.parent.mkdir(parents=True,exist_ok=True)
+    # Collect outside the live cache. No API failure can partially change
+    # the preceding snapshot, and no expired/unselected artifact is reused.
+    with tempfile.TemporaryDirectory(prefix='.pages-evidence-',dir=destination.parent) as staging:
+        temp=Path(staging)
+        snapshot=temp/'snapshot'
+        backup=temp/'previous'
+        snapshot.mkdir()
+        backup.mkdir()
+        collect_snapshot(client,config,snapshot,legacy_seed)
+        replace_collection_cache(destination,snapshot,backup)
+
+
+def collect_snapshot(client,config,destination,legacy_seed=None):
     producers=discover_test_workflows()
     merged_heads=merged_main_pr_heads(client)
     selected,notes=select_workflow_runs(
@@ -548,17 +957,56 @@ def collect(client,config,destination):
     # never executed by this trusted Pages job.
 
     verified_cache={}
+    boot_projects=None
+    selected_run_ids=set()
     for workflow in producers.values():
         for run in selected[workflow['file']]:
-            folder=destination/(str(run['id'])+'-'+str(run.get('run_attempt',1)))
-            folder.mkdir(parents=True,exist_ok=True)
+            run_key=collection_run_key(run)
+            if run['id'] in selected_run_ids:
+                raise ValueError('duplicate Actions run across selected workflows')
+            selected_run_ids.add(run['id'])
+            folder=destination/run_key
+            folder.mkdir()
             dump(folder/'workflow.json',workflow)
             if run['status']!='completed':
                 dump(folder/'run.json',run)
                 continue
             artifacts=client.request(f'/repos/{client.repository}/actions/runs/{run["id"]}/artifacts?per_page=100')['artifacts']
-            # Only collect named regression archives uploaded by this CI workflow.
+            # Only collect named archives uploaded by this CI workflow.
+            connected_jobs = None
             for artifact in artifacts:
+                if workflow['file'] == connected.WORKFLOW:
+                    if (artifact.get('name') != f"pcie-connected-memory-{run['id']}"
+                            or run.get('conclusion') != 'success' or artifact.get('expired') is not False):
+                        continue
+                    try:
+                        if connected_jobs is None:
+                            connected_jobs = client.request(
+                                f'/repos/{client.repository}/actions/runs/{run["id"]}'
+                                f'/attempts/{run.get("run_attempt", 1)}/jobs?per_page=100')['jobs']
+                        collect_connected(client, config, folder, run, artifact,
+                                          connected_jobs, verified_cache)
+                    except urllib.error.HTTPError as exc:
+                        if exc.code not in (404, 410):
+                            raise
+                        notes.append(f"Run {run['id']}: connected source or job no longer available")
+                    except (ValueError, TypeError, KeyError, OSError, AttributeError, zipfile.BadZipFile) as exc:
+                        notes.append(f"Run {run['id']}: excluded unverified connected archive ({exc})")
+                    continue
+                if (workflow['file'] == boot_evidence.WORKFLOW
+                        and artifact['name'].startswith('project-boot-')):
+                    if boot_projects is None:
+                        from project_catalog import projects
+                        boot_projects={p["id"]:p for p in projects(ROOT)}
+                    try:
+                        collect_project_boot(client, config, folder, run, artifact,
+                                             boot_projects, site_sha, tree_cache, verified_cache)
+                    except urllib.error.URLError:
+                        raise
+                    except (ValueError, OSError, zipfile.BadZipFile) as exc:
+                        notes.append(f'Run {run["id"]}, artifact {artifact["name"]}: '
+                                     f'excluded unverified project boot evidence ({exc})')
+                    continue
                 allowed=workflow['artifacts']
                 if not any(artifact['name']==pattern or
                            ('${' in pattern and artifact['name'].startswith(pattern.split('${',1)[0]))
@@ -570,12 +1018,18 @@ def collect(client,config,destination):
                 if artifact['expired']:
                     notes.append(f'Run {run["id"]}: expired artifact {artifact["name"]}')
                     continue
-                target=folder/('artifact-'+str(artifact['id']))
-                if not (target/'.complete').exists():
-                    raw=client.request(f'/repos/{client.repository}/actions/artifacts/{artifact["id"]}/zip',binary=True)
-                    target.mkdir(exist_ok=True)
-                    extract_archive(raw,target,config,artifact.get('digest'),evidence_only=True)
-                    (target/'.complete').write_text('verified\n')
+                artifact_id=artifact['id']
+                if type(artifact_id) is not int or artifact_id < 1:
+                    raise ValueError('invalid Actions artifact ID')
+                target=folder/f'artifact-{artifact_id}'
+                try:
+                    raw=download_current_artifact(client,artifact_id)
+                except ArtifactUnavailable as exc:
+                    notes.append(f'Run {run["id"]}, artifact {artifact["name"]}: {exc}')
+                    continue
+                target.mkdir()
+                extract_archive(raw,target,config,artifact.get('digest'),evidence_only=True)
+                (target/'.complete').write_text('verified\n')
                 # A partially archived immutable run identity is not a
                 # publishable legacy result. Exclude that archive while
                 # retaining other independent, source-verified CI artifacts.
@@ -641,6 +1095,8 @@ def collect(client,config,destination):
                         run.setdefault('verified_equivalent_fabric_shas',{})[tested_sha]=site_sha
                 dump(folder/('artifact-'+str(artifact['id'])+'.json'),artifact)
             dump(folder/'run.json',run)
+    if legacy_seed is not None:
+        collect_legacy_comparisons(client,config,destination,legacy_seed,notes)
     dump(destination/'collection.json',{'notes':notes})
 
 
@@ -684,7 +1140,203 @@ def protocol_link_catalog(protocol_data, *, preview_per_source=12):
             'sources': list(indexed.values())} if indexed else None
 
 
-def evidence_index(evidence,output,repository):
+
+def append_capture_only_entries(folder, run, verified_shas, output, entries, notes, repository, site_sha):
+    """Publish authentic protocol JSON without inventing a canonical result.
+
+    A source-selected stand-alone PCIe, DDR/DFI or future monitor need not
+    manufacture a full-chip result.json. The observed-only status is *never*
+    a PASS and cannot contribute to AXI/Fabric or DDR qualification.
+    """
+    for trace_file in sorted(folder.glob("artifact-*/**/protocol-transactions.json")):
+        source_dir=trace_file.parent
+        if (source_dir/"result.json").is_file():
+            continue  # The canonical regression collector already owns it.
+        try:
+            payload=json.loads(trace_file.read_text())
+            if (not isinstance(payload,dict) or payload.get("schema_version")!=1
+                    or payload.get("capture_complete") is not True
+                    or payload.get("issues") != []):
+                raise ValueError("incomplete, failed, or unsupported protocol capture")
+            capture_run=payload.get("run")
+            if not isinstance(capture_run,dict):
+                raise ValueError("capture-only trace lacks original run metadata")
+            target=capture_run.get("target")
+            if not isinstance(target,str) or not re.fullmatch(r"[a-z][a-z0-9-]*",target):
+                raise ValueError("capture-only protocol target is invalid")
+            sha=capture_run.get("commit")
+            if (sha not in (verified_shas | {run["head_sha"]})
+                    or capture_run.get("dirty") is not False
+                    or str(capture_run.get("workflow_run_id"))!=str(run["id"])
+                    or str(capture_run.get("workflow_attempt"))!=str(run.get("run_attempt",1))):
+                raise ValueError("capture-only tested source/run/attempt is unverified")
+            from test_identity import load as load_identity, relative_path as canonical_path
+            identity_path=source_dir/"identity.json"
+            selected_capture=None
+            if (identity_path.exists() or identity_path.is_symlink()
+                    or re.fullmatch(r"ci-[0-9]+-a[0-9]+-[a-f0-9]{12}",source_dir.name)):
+                plan=json.loads((source_dir/"plan.json").read_text())
+                selected_capture=load_identity(identity_path,target=target,plan=plan)
+                prefix=f"ci-{run['id']}-a{run.get('run_attempt',1)}-"
+                expected=selected_capture["selection"].get("filelist_sha256")
+                if (plan.get("identity")!=selected_capture or plan.get("target")!=target
+                        or plan.get("source_revision")!=sha
+                        or plan.get("evidence_scope")!="isolated_observation_only"
+                        or capture_run.get("engine")!=selected_capture["engine"]
+                        or not selected_capture["run_id"].startswith(prefix)
+                        or tuple(source_dir.parts[-4:])!=canonical_path(selected_capture).parts
+                        or not expected
+                        or hashlib.sha256((source_dir/"sources.f").read_bytes()).hexdigest()!=expected):
+                    raise ValueError("capture-only identity, compiler filelist or attempt mismatch")
+            source_rows=payload.get("sources")
+            records=payload.get("records")
+            if (not isinstance(source_rows,list) or not source_rows
+                    or not isinstance(records,list) or not records):
+                raise ValueError("capture-only protocol monitor inventory is empty")
+            sources={}
+            for source in source_rows:
+                if (not isinstance(source,dict) or
+                        not isinstance(source.get("id"),str) or
+                        not isinstance(source.get("protocol"),str) or
+                        source["id"] in sources):
+                    raise ValueError("invalid or duplicated protocol source")
+                sources[source["id"]]=source["protocol"]
+            for record in records:
+                if (not isinstance(record,dict) or
+                        record.get("source") not in sources or
+                        record.get("protocol")!=sources[record["source"]] or
+                        record.get("kind") not in ("transaction","event") or
+                        record.get("status") not in ("complete","observed","error") or
+                        type(record.get("start_ps")) is not int or
+                        type(record.get("end_ps")) is not int or
+                        record["end_ps"] < record["start_ps"]):
+                    raise ValueError("invalid capture-only protocol record or timing")
+                if ((record["kind"]=="event") !=
+                        (record["status"]=="observed")):
+                    raise ValueError("capture-only event/transaction status mismatch")
+            # A GitHub Pages path must not inherit hidden .tools directories
+            # or arbitrary extraction internals. Keep the authenticated run,
+            # artifact and source-scope identity in a stable public-safe slug.
+            source_key=source_dir.relative_to(folder)
+            if not source_key.parts or not re.fullmatch(r"artifact-[0-9]+",source_key.parts[0]):
+                raise ValueError("unexpected archive scope for capture-only publication")
+            digest=hashlib.sha256(source_key.as_posix().encode()).hexdigest()[:12]
+            relative=(Path("runs")/canonical_path(selected_capture) if selected_capture else
+                      Path("runs")/"capture-only"/
+                      (str(run["id"])+"-"+str(run.get("run_attempt",1)))/
+                      source_key.parts[0]/(target+"-"+digest))
+            destination=output/relative
+            if destination.exists():
+                raise ValueError("duplicate capture-only publication directory")
+            destination.mkdir(parents=True)
+            assets=[]
+            for item in sorted(source_dir.iterdir()):
+                if item.is_file() and item.name in FILES:
+                    shutil.copyfile(item,destination/item.name)
+                    assets.append(item.name)
+            compressed=compressed_assets(destination,assets)
+            render_protocol_report(payload,destination/"protocols.html",
+                                   capture_source=compressed.get('protocol-transactions.json'),
+                                   original_download=bool(compressed.get('protocol-transactions.json')))
+            # The source monitor is observed, not a conventional regression.
+            # Even a successful workflow with other green jobs cannot upgrade
+            # these standalone observations to a full-chip PASS.
+            status=("CI "+str(run.get("conclusion") or "unfinished")).upper()
+            html=(destination/"protocols.html").read_text()
+            notice=('<p class="warning"><strong>ISOLATED CAPTURE ONLY — NOT A '
+                    'FULL-CHIP REGRESSION PASS.</strong> Source-verifiable '
+                    'protocol observations from '+escape(target)+'. '
+                    'Workflow outcome: '+escape(status)+'. No regression '
+                    'result.json, memory scoreboard or cross-domain path '
+                    'latency is implied.</p>')
+            (destination/"report.html").write_text(
+                html.replace("<main>","<main>"+notice,1))
+            decorate_run_pages(destination,relative,repository,site_sha or run['head_sha'],shell_fn=shell)
+            entry={
+                "target":target, "suite":"protocol",
+                "evidence_only":True, "evidence_scope":"isolated_observation_only",
+                "workflow_conclusion":run.get("conclusion"),
+                "passed":None, "expected_failure":None,
+                "run_id":run["id"], "attempt":run.get("run_attempt",1),
+                "source_sha":sha, "recorded_at":run["created_at"],
+                "workflow":run["label"], "workflow_url":run["html_url"],
+                "path":str(relative/"report.html"), "assets":assets,
+                "axi":False, "protocols":sorted(set(sources.values())),
+                "protocol_observations":len(records),
+                "protocol_links":protocol_link_catalog(payload),
+                "flow_steps":0, "identity_status":"capture_only_no_result_json",
+            }
+            if selected_capture:
+                entry.update(
+                    canonical_id=canonical_path(selected_capture).as_posix(),
+                    canonical_url=(relative/"report.html").as_posix(),
+                    config_target=selected_capture["config_target"],
+                    testname=selected_capture["testname"],
+                    simulator=selected_capture["simulator"],
+                    execution_id=selected_capture["run_id"],
+                    identity_status="source_verified_capture_only",
+                )
+            if compressed:
+                entry['compressed_assets']=compressed
+            entries.append(entry)
+        except (ValueError, TypeError, KeyError, OSError, UnicodeError) as exc:
+            notes.append(
+                f"Run {run['id']}: omitted unverified standalone "
+                f"protocol archive {trace_file.relative_to(folder)} ({exc})")
+
+
+def append_connected_entries(folder, run, output, entries, notes, repository, site_sha):
+    for receipt in sorted(folder.glob('connected-artifact-*/verified-connected.json')):
+        try:
+            record = json.loads(receipt.read_text())
+            canonical = record['canonical_id']
+            tested = record['tested_sha']
+            if (run.get('conclusion') != 'success' or not connected.matches_run(canonical, run)
+                    or not re.fullmatch('[a-f0-9]{40}', tested)
+                    or not re.fullmatch('sha256:[a-f0-9]{64}', record['archive_digest'])
+                    or any(type(record[k]) is not int or record[k] < 1 for k in ('artifact_id', 'job_id', 'sources'))
+                    or receipt.parent.name != f"connected-artifact-{record['artifact_id']}"
+                    or datetime.fromisoformat(record['expires_at']) <= datetime.now(timezone.utc)):
+                raise ValueError('unverified or expired connected collection receipt')
+            source = receipt.parent/canonical
+            assets = sorted(connected.FILES)
+            for name in assets:
+                asset = source/name
+                if asset.is_symlink() or connected.digest(asset.read_bytes()) != record['files'][name]:
+                    raise ValueError('connected original bytes no longer match')
+            relative = Path('runs')/canonical
+            destination = output/relative
+            if destination.exists():
+                raise ValueError('duplicate canonical connected report')
+            destination.mkdir(parents=True)
+            for name in assets:
+                shutil.copyfile(source/name, destination/name)
+            job_url = f"https://github.com/{repository}/actions/runs/{run['id']}/job/{record['job_id']}"
+            archive_url = f"https://github.com/{repository}/actions/runs/{run['id']}/artifacts/{record['artifact_id']}"
+            body = ('<p><strong>ISOLATED HOST-TO-SRAM CHECK PASSED</strong>. Not a full-chip regression '
+                    'or a measured Fabric route. The original host wrote through the real PCIe bridge and '
+                    'generated NoC to SRAM and verified the returned bytes. No traffic trace or latency is inferred.</p>'
+                    f'<p>Tested SHA <code>{tested}</code> · {record["sources"]} compiler inputs · '
+                    f'<a href="{escape(job_url)}">Native CI job</a> · '
+                    f'<a href="{escape(archive_url)}">Original CI archive</a></p><ul>'
+                    + ''.join('<li>'+asset_link(name,{})+'</li>' for name in assets)+'</ul>')
+            page = (relative/'report.html').as_posix()
+            (destination/'report.html').write_text(shell('PCIe host-to-SRAM roundtrip', body,
+                                                         relative/'report.html', repository, site_sha or run['head_sha']))
+            entries.append(dict(target=connected.TARGET, suite='isolated-checker', project_id=None,
+                 evidence_only=True, evidence_scope=connected.SCOPE, passed=None, expected_failure=None,
+                 path=page, canonical_url=page, canonical_id=canonical,
+                 simulator='verilator', config_target=canonical.split('/')[1],
+                 testname='host-to-sram-roundtrip', execution_id=canonical.split('/')[-1],
+                 source_sha=tested, run_id=run['id'], attempt=run.get('run_attempt', 1), workflow=run['label'],
+                 workflow_url=run['html_url'], workflow_conclusion=run['conclusion'],
+                 recorded_at=run['created_at'], assets=assets, axi=False, protocols=[], flow_steps=0,
+                 identity_status='source_verified_isolated_checker'))
+        except (ValueError, OSError, TypeError, KeyError, AttributeError) as exc:
+            notes.append(f"Run {run['id']}: omitted unverified connected report ({exc})")
+
+
+def evidence_index(evidence,output,repository,site_sha=None):
     runs,entries,notes=[],[],[]
     if (evidence/'collection.json').exists():notes=json.loads((evidence/'collection.json').read_text()).get('notes',[])
     for file in sorted(evidence.glob('*/run.json')):
@@ -701,6 +1353,9 @@ def evidence_index(evidence,output,repository):
                 raise ValueError('publication cache contains unverified non-main run')
             run['merged_pr']=number
         runs.append(run)
+        if workflow.get('file') == connected.WORKFLOW:
+            append_connected_entries(file.parent, run, output, entries, notes, repository, site_sha)
+            continue
         found=set()
         for result_path in sorted(file.parent.glob('artifact-*/**/result.json')):
             result=json.loads(result_path.read_text())
@@ -731,12 +1386,41 @@ def evidence_index(evidence,output,repository):
             relative=(Path('runs')/canonical_path(selected_identity)
                       if selected_identity is not None else
                       Path('runs')/(str(run['id'])+'-'+str(run.get('run_attempt',1)))/target)
+            artifact_metadata=file.parent/(result_path.relative_to(file.parent).parts[0]+'.json')
+            retained_path=(json.loads(artifact_metadata.read_text()).get('retained_legacy_path')
+                           if artifact_metadata.is_file() else None)
+            if retained_path and (selected_identity is not None
+                                  or retained_path!=(relative/'report.html').as_posix()):
+                raise ValueError('retained legacy comparison cannot change identity or route')
             destination=output/relative
             if destination.exists():
                 raise ValueError('duplicate published canonical run or historical evidence path')
             destination.mkdir(parents=True,exist_ok=False)
             assets=[]
+            try:
+                compiler_inputs=archived_selected_rtl_manifest(source_dir,plan,selected_identity,run)
+            except (ValueError,KeyError,TypeError,OSError) as exc:
+                compiler_inputs=None
+                notes.append(f"Run {run['id']}, {target}: compiler manifest withheld ({exc})")
+            compiler_artifact=None
+            if compiler_inputs is not None:
+                artifact_folder=result_path.relative_to(file.parent).parts[0]
+                artifact_id=re.fullmatch(r'artifact-([1-9][0-9]*)',artifact_folder)
+                if (artifact_id and (file.parent/artifact_folder/'.complete').is_file()
+                        and type(run['id']) is int and run['id'] > 0):
+                    compiler_artifact=int(artifact_id[1])
+            compiler_note=''
+            if compiler_inputs is not None:
+                compiler_note=(f'<p><a href="{SELECTED_RTL_MANIFEST}">Archived compiler input manifest</a>'
+                               f' · {compiler_inputs["source_count"]} selected RTL sources. '
+                               'Source selection only, not execution or traffic proof.</p>')
+                if compiler_artifact is not None:
+                    compiler_note+=(f'<p><a href="https://github.com/{escape(repository, quote=True)}'
+                                    f'/actions/runs/{run["id"]}/artifacts/{compiler_artifact}">'
+                                    'Original selected RTL archive in CI</a> (subject to GitHub retention).</p>')
             for item in source_dir.iterdir():
+                if item.name==SELECTED_RTL_MANIFEST and compiler_inputs is None:
+                    continue
                 if item.is_file() and (item.name in FILES or item.suffix in ('.log','.f')):
                     shutil.copyfile(item,destination/item.name);assets.append(item.name)
             # Benchmark-run publication must retain and independently check
@@ -753,10 +1437,22 @@ def evidence_index(evidence,output,repository):
                 checked=validate_fabric(original,json.loads(selected_bench.read_text()))
                 if checked!=stored or stored.get('scope')!=target:
                     raise ValueError('archived latency benchmark proof disagrees with accepted AXI')
+            compressed=compressed_assets(destination,assets)
             trace_path=source_dir/'axi-transactions.json'
             trace=json.loads(trace_path.read_text()) if trace_path.exists() else None
             protocol_path=source_dir/'protocol-transactions.json'
             protocol_data=json.loads(protocol_path.read_text()) if protocol_path.exists() else None
+            # Trust MRS only if this exact artifact's independent scoreboard
+            # agrees with its separately captured DFI protocol events.
+            mrs_path=source_dir/'ddr4_mrs_evidence.json'
+            mr_view=None
+            if mrs_path.is_file():
+                if not protocol_path.is_file() or result.get('passed') is not True:
+                    raise ValueError('unqualified DDR4 MR evidence without passing protocol capture')
+                from ddr_mr_report import read_evidence
+                mr_view=read_evidence(mrs_path,protocol_path)
+                if target not in ('ddr4-standalone','chip-ddr4-real','chip-ethernet-ddr-pcie'):
+                    raise ValueError('DDR4 MRS artifact belongs to an unrelated target')
             flow_path=source_dir/'test-flow.json'
             flow_data=json.loads(flow_path.read_text()) if flow_path.exists() else None
             # Runner dispatch is a separate factual command-bound envelope, not
@@ -905,7 +1601,10 @@ def evidence_index(evidence,output,repository):
                 raise ValueError('published PCIe latency summary differs from verified protocol report')
             if protocol_data and protocol_data.get('latency') and latency_data is None:
                 raise ValueError('PCIe latency evidence file missing')
-            entry={'target':target,'engine':plan.get('engine','unknown'),'passed':result.get('passed') is True,
+            compile_only = (result.get('stage') == 'build' or plan.get('mode') == 'compile'
+                            or plan.get('engine') in ('xezim-compile', 'verilator-lint'))
+            entry={'target':target,'passed':result.get('passed') is True,
+                   'acceptance_scope':'compile_only' if compile_only else 'regression',
                    'fabric_scope':(plan.get('report') or {}).get('fabric_scope','unspecified'),
                    'expected_failure':plan.get('expect_failure'),'stage':result.get('stage'),
                    'run_id':run['id'],'attempt':run.get('run_attempt',1),'source_sha':run['tested_sha'],
@@ -918,6 +1617,7 @@ def evidence_index(evidence,output,repository):
                    'pr_head_sha':run['head_sha'],'merged_pr':run.get('merged_pr'),
                    'recorded_at':run['created_at'],'workflow':run['label'],'workflow_url':run['html_url'],
                    'path':str(relative/'report.html'),'assets':sorted(assets),
+                   'compiler_inputs':compiler_inputs, 'compiler_artifact_id':compiler_artifact,
                    'axi':trace is not None,
                    'protocols':sorted({r['protocol'] for r in protocol_data.get('records',[])}) if protocol_data else [],
                    'protocol_observations':len(protocol_data['records']) if protocol_data else 0,
@@ -925,12 +1625,16 @@ def evidence_index(evidence,output,repository):
                    'variant_connectivity':variant_view is not None,
                    'variant_chip_profile':variant_view.get('chip_variant') if variant_view else None,
                    'memory_lifetimes':memory_view is not None,
+                   'ddr_mrs_status':mr_view['status'] if mr_view else 'unmeasured',
+                   'ddr_mrs_writes':mr_view['observed_writes'] if mr_view else None,
                    'selected_plan_sha256':runtime_selected['plan_sha256'] if runtime_selected else None,
                    'runtime_adapter':runtime_selected['adapter'] if runtime_selected else 'historical_unrecorded',
                    'planned_flow_status':snapshot_status,'planned_flow_sha256':declared_hash,
                    'planned_flow_intent':intended if declared_hash is not None else None,
                    'pcie_latency_measured':bool(latency_data and latency_data.get('passed')),
                    'result':result}
+            if retained_path:
+                entry['retained_legacy_comparison']=True
             if selected_identity is not None:
                 # No by-test alias or competing legacy report is emitted.
                 # The canonical hierarchy is the primary, single stored
@@ -947,17 +1651,36 @@ def evidence_index(evidence,output,repository):
                 if protocol_data.get('schema_version')!=1:
                     raise ValueError('unsupported protocol publication schema')
                 entry['source_sha']=protocol_sha
-                link_catalog = protocol_link_catalog(protocol_data)
+                # Keep original CI protocol JSON byte-exact; generate a
+                # distinct, read-only decoded view only after the separate
+                # MR scoreboard has been reconciled to captured DFI pins.
+                visible_protocol = protocol_data
+                if mr_view is not None:
+                    from ddr_mr_report import annotate_protocol
+                    visible_protocol = annotate_protocol(protocol_data, mr_view)
+                    dump(destination/'protocol-transactions-decoded.json',
+                         visible_protocol)
+                    compressed.update(compressed_assets(destination,['protocol-transactions-decoded.json']))
+                    decoded_name=compressed.get('protocol-transactions-decoded.json',
+                                                'protocol-transactions-decoded.json')
+                    entry['protocol_decode_href']=(relative/decoded_name).as_posix()
+                link_catalog = protocol_link_catalog(visible_protocol)
                 if link_catalog:
                     entry['protocol_links'] = link_catalog
-                # Do not publish artifact-supplied HTML. Re-render the trusted
-                # JSON through the site source's audited escaping/textContent UI.
-                render_protocol_report(protocol_data, destination/'protocols.html')
+                # Do not publish artifact-supplied HTML. Render from verified
+                # protocol JSON; never mutate the original CI capture.
+                protocol_name=('protocol-transactions-decoded.json' if mr_view is not None
+                               else 'protocol-transactions.json')
+                render_protocol_report(visible_protocol, destination/'protocols.html',
+                                       capture_source=compressed.get(protocol_name),
+                                       original_download=bool(compressed.get('protocol-transactions.json')))
+            if compressed:
+                entry['compressed_assets']=compressed
             if variant_view is not None:
                 page=render_variant_html(variant_view,variant_graph)
                 (destination/'variant-architecture.html').write_text(
                     shell('Selected variant connectivity',page,
-                          relative/'variant-architecture.html',repository,run['head_sha']))
+                          relative/'variant-architecture.html',repository,site_sha or run['head_sha']))
             if trace:
                 tested_sha=trace['run'].get('commit')
                 if (tested_sha not in (verified_shas | {run['head_sha']})
@@ -982,15 +1705,18 @@ def evidence_index(evidence,output,repository):
                 if (fabric_matches.get(tested_sha)
                         and re.fullmatch(r'[a-f0-9]{40}',fabric_matches[tested_sha])):
                     entry['verified_fabric_source_sha']=fabric_matches[tested_sha]
-                render_report(trace,destination/'report.html')
+                if mr_view is not None:
+                    trace['sections']['ddr_mrs']=mr_view
+                render_report(trace,destination/'report.html',
+                              capture_source=compressed.get('axi-transactions.json'))
                 if memory_view is not None:
                     from scenario_memory_trace import embed_in_run_report
                     embed_in_run_report(destination/'report.html',memory_view)
                 html=(destination/'report.html').read_text()
                 up=os.path.relpath(output,destination).replace(os.sep,'/')
                 nav=f'<p style="margin:0 0 12px"><a href="{up}/index.html">Verification hub</a> · <a href="{up}/runs.html">All runs</a> · <a href="{escape(run["html_url"])}">CI evidence</a></p>'
-                nav+='<details><summary>Original evidence: raw events, transactions, logs, plan and filelists</summary><ul>'
-                nav+=''.join(f'<li><a href="{escape(name)}">{escape(name)}</a></li>' for name in sorted(assets))+'</ul></details>'
+                nav+=compiler_note+'<details><summary>Original evidence: raw events, transactions, logs, plan and filelists</summary><ul>'
+                nav+=''.join('<li>'+asset_link(name,compressed)+'</li>' for name in sorted(assets))+'</ul></details>'
                 if protocol_data:
                     # The canonical per-test landing page contains a visible
                     # read-only protocol viewer for *all* observed sources,
@@ -1004,8 +1730,8 @@ def evidence_index(evidence,output,repository):
                           'This is the independently verified protocol capture, '
                           'not a synthetic combined trace.</p>'
                           '<p><a href="protocols.html">Open full protocol explorer</a>'
-                          ' · <a href="protocol-transactions.json">Raw protocol JSON</a></p>'
-                          '<iframe src="protocols.html" loading="lazy" '
+                          ' · '+asset_link('protocol-transactions.json',compressed)+'</p>'
+                          '<iframe src="protocols.html?embed=1" loading="lazy" '
                           'title="Source-verified per-test protocol observations" '
                           'style="display:block;width:100%;height:640px;'
                           'border:1px solid var(--line);border-radius:8px">'
@@ -1033,18 +1759,26 @@ def evidence_index(evidence,output,repository):
                     html=(destination/'report.html').read_text()
                     if '<main>' in html:
                         (destination/'report.html').write_text(
-                            html.replace('<main>','<main>'+(
+                            html.replace('<main>','<main>'+compiler_note+(
                                 '<p><strong>Canonical run:</strong> <code>'+escape(canonical_path(selected_identity).as_posix())+
                                 '</code> · <a href="identity.json">Immutable identity</a></p>'
                                 if selected_identity else '')+render_intended_flow(intended),1))
+                    decorate_run_pages(destination,relative,repository,
+                                       site_sha or run['head_sha'],shell_fn=shell)
                     entries.append(entry)
                     continue
-                body='<p>This scope publishes its actual result, plan, filelist and logs. It has no AXI traffic observer.</p>'
-                body+=f'<p><strong>Regression {"PASS" if entry["passed"] else "FAIL"}</strong> · {escape(entry["engine"])} · tested SHA <code>{escape(entry["source_sha"])}</code></p>'
+                body=compiler_note+'<p>This scope publishes its actual result, plan, filelist and logs. It has no AXI traffic observer.</p>'
+                label = 'Compile/lint only' if compile_only else 'Regression'
+                if compile_only:
+                    body += '<p>Compiler or lint outcome only. No simulation or protocol qualification.</p>'
+                if selected_identity:
+                    body += ('<p><strong>Canonical run:</strong> <code>'+escape(entry['canonical_id'])+
+                             '</code> · <a href="identity.json">Immutable identity</a></p>')
+                body+=f'<p><strong>{label} {"PASS" if entry["passed"] else "FAIL"}</strong> · tested SHA <code>{escape(entry["source_sha"])}</code></p>'
                 if entry['expected_failure']:body+='<p>Expected-failure case: '+escape(entry['expected_failure'])+'</p>'
                 body+='<pre>'+escape(json.dumps(result,indent=2))+'</pre>'
-                body+='<ul>'+''.join(f'<li><a href="{escape(name)}">{escape(name)}</a></li>' for name in assets)+'</ul>'
-                (destination/'report.html').write_text(shell(target,body,relative/'report.html',repository,run['head_sha']))
+                body+='<ul>'+''.join('<li>'+asset_link(name,compressed)+'</li>' for name in assets)+'</ul>'
+                (destination/'report.html').write_text(shell(target,body,relative/'report.html',repository,site_sha or run['head_sha']))
             # Original report now has a definition-only flow independently of
             # the optional validated test-flow evidence overlay.
             report_html=destination/'report.html'
@@ -1076,10 +1810,399 @@ def evidence_index(evidence,output,repository):
                                '</code> · <a href="identity.json">Immutable identity</a>. '
                                'Legacy report URL retained for historical compatibility.</p>')
                     report_html.write_text(html.replace('<main>','<main>'+note+render_intended_flow(intended),1))
+            decorate_run_pages(destination,relative,repository,
+                               site_sha or run['head_sha'],shell_fn=shell)
             entries.append(entry)
+        append_capture_only_entries(file.parent,run,verified_shas,output,entries,notes,
+                                    repository,site_sha)
     runs.sort(key=lambda r:r['created_at'],reverse=True)
     entries.sort(key=lambda r:r['recorded_at'],reverse=True)
     return runs,entries,notes
+
+
+
+def default_project(projects):
+    """The compatibility reports describe the checked-in default SoC only."""
+    return next((p for p in projects if p['config']=='config/soc.yaml'),None)
+
+
+def project_entries(entries, project_id, default_id):
+    return [entry for entry in entries if entry.get('project_id',default_id)==project_id]
+
+
+def architecture_compiler_links(entries, base, repository):
+    """Expose the newest available verified original selection per target."""
+    rows={}
+    for entry in entries:  # evidence_index already orders newest first
+        path=entry.get('path', '')
+        inputs=entry.get('compiler_inputs')
+        target=entry.get('target')
+        if (not target or target in rows or entry.get('evidence_only') or not inputs
+                or inputs.get('path')!=SELECTED_RTL_MANIFEST
+                or SELECTED_RTL_MANIFEST not in entry.get('assets', ())
+                or not re.fullmatch(r'runs/(?:[a-z0-9_-]+/)+report\.html',path)
+                or not entry.get('canonical_id')):
+            continue
+        run, attempt=entry.get('run_id'), entry.get('attempt')
+        if any(type(n) is not int or n < 1 for n in (run,attempt,inputs.get('source_count'))):
+            continue
+        prefix=escape(base,quote=True)
+        manifest=Path(path).with_name(SELECTED_RTL_MANIFEST).as_posix()
+        artifact=entry.get('compiler_artifact_id')
+        ci=f'https://github.com/{escape(repository,quote=True)}/actions/runs/{run}'
+        archive=(f' · <a href="{ci}/artifacts/{artifact}">Original RTL archive</a>'
+                 if type(artifact) is int and artifact > 0 else '')
+        rows[target]=(f'<li><code>{escape(target)}</code> · '
+                      f'<a href="{prefix}{escape(path,quote=True)}">Run {run}, attempt {attempt}</a> · '
+                      f'tested <code>{escape(str(entry.get("source_sha",""))[:12])}</code> · '
+                      f'<a href="{prefix}{escape(manifest,quote=True)}">Compiler manifest</a> '
+                      f'({inputs["source_count"]} inputs){archive}</li>')
+    details=('The newest available verified selection per target is shown here. '
+             'It may be older than this site; it does not prove a simulation passed. '
+             'GitHub archives are subject to retention.')
+    content=('<ul class="list">'+''.join(rows[k] for k in sorted(rows))+'</ul>'
+             if rows else '<p>No verified compiler manifests published for this chip design.</p>')
+    return ('<details id="arch-compiler-provenance" class="arch-signal-panel">'
+            '<summary>Original compiler inputs by test target</summary>'
+            f'<p class="muted">{details}</p>{content}</details>')
+
+
+def project_fabric_page(project, measured=None):
+    """Render declared project connectivity, never an inferred timing matrix."""
+    design=project['design']
+    nets=design['networks']
+    links=project['data_links']
+    data_network='direct_data' if 'direct_data' in nets else 'global_data'
+    ingress=nets.get(data_network,{})
+    rows=[('Data link',link['name'],
+           (' ↔ ' if link['duplex'] else ' → ').join(link['endpoints']),'—') for link in links]
+    if links:
+        from fabric_report import number, windows
+        # Name only exact address windows owned by this project. A link peer
+        # is a configured next hop, not necessarily the final target owner.
+        targets={(number(region['base']),number(region['size'])):region['name']
+                 for region in project['address_map']['data']}
+        for link in links:
+            a,b=link['endpoints']
+            directions=((a,b),(b,a)) if link['duplex'] else ((a,b),)
+            for source,peer in directions:
+                profile=design['noc_profiles'].get(source+'_local_data',{})
+                for endpoint in profile.get('endpoints',[]):
+                    if endpoint['name']!='to_'+peer:
+                        continue
+                    for window in windows(endpoint):
+                        base,size=number(window['base']),number(window['size'])
+                        target=targets.get((base,size),'Unnamed decode window')
+                        rows.append(('Data address decode',source,target,
+                                     f'{base:#x} via {endpoint["name"]} → {peer}'))
+    rows += [('Data target',output['name'],output['target'],'—')
+             for output in ingress.get('memory_outputs' if data_network=='direct_data' else 'outputs',[])]
+    rows += [('Configuration','global_config',target,'—')
+             for target in nets.get('global_config',{}).get('reachable_subsystems',[])]
+    def table(head, entries, empty):
+        if not entries:
+            return '<p class="muted">'+escape(empty)+'</p>'
+        return ('<div class="scroll"><table><thead><tr>'+
+                ''.join('<th>'+escape(cell)+'</th>' for cell in head)+
+                '</tr></thead><tbody>'+
+                ''.join('<tr>'+''.join('<td>'+escape(str(cell))+'</td>' for cell in row)+'</tr>'
+                        for row in entries)+'</tbody></table></div>')
+
+    timing = ('No published project-qualified Fabric latency. Unmeasured is not zero.')
+    detail=''
+    if measured is not None:
+        count=measured['current_measured_routes']
+        if count:
+            timing=f'{count} routes have qualified current-source latency for this project.'
+        detail=('<p><a href="../../fabric.html">Open this project’s detailed route matrix '
+                'and measured latency</a></p>')
+    networks=[(network['plane'],name,network['family'],len(network['endpoints']))
+              for name,network in design['noc_profiles'].items()]
+    return ('<section id="project-fabric"><h2>Fabric routes</h2>'
+            '<p id="project-fabric-timing" class="scope-note">'+escape(timing)+'</p>'+detail+
+            '<p>Connectivity below is declared by this project’s configuration and generator profiles. '
+            'An address decode shows the local egress and next hop, not measured traffic or a '
+            'proof of end-to-end reachability.</p>'
+            '<h3>Configured links and targets</h3>'+
+            table(('Purpose','Link, ingress or source','Configured target or endpoints','Address / egress → next hop'),rows,
+                  'No inter-subsystem links or targets declared.')+
+            '<h3>Configured network inventory</h3>'+
+            table(('Plane','Network','Family','Endpoint count'),networks,
+                  'No FlooGen networks configured.')+
+            '<p><a href="address-map.html">This project’s address map</a> · '
+            '<a href="runs.html">This project’s test results</a></p></section>')
+
+
+def project_pages(output, projects, entries, repository, sha, *, boots=None, default_fabric=None):
+    """Publish a catalog-sized project workspace without sharing B's test PASS.
+
+    This is deliberately driven by the catalog, not a special branch for two
+    named designs. Compiled CI products are linked to the source-qualified
+    workflow artifact, while only checked-in RTL can be served as static files.
+    """
+    from project_catalog import QUALIFICATIONS
+    project_ids = {p['id'] for p in projects}
+    if len(project_ids) != len(projects):
+        raise ValueError('duplicate project page id')
+    unknown = {e.get('project_id') for e in entries
+               if e.get('project_id') is not None} - project_ids
+    if unknown:
+        raise ValueError('run has unknown project identity: ' + str(sorted(unknown)))
+    # Untagged historical evidence belongs only to the canonical default
+    # SoC config, never to a newly cataloged project.
+    legacy=default_project(projects)
+    legacy_id=legacy['id'] if legacy else None
+    cards = []
+    for project in projects:
+        pid = project['id']
+        qualification = project['qualification']
+        if qualification not in QUALIFICATIONS:
+            raise ValueError('unknown project qualification')
+        name = escape(project['title'])
+        published = qualification == 'generated_default'
+        compiled_ci = qualification == 'ci_generated_compiled'
+        status = (
+            'Generated RTL · detailed source-qualified test results' if published else
+            'CI-selected RTL · see project compile and boot results' if compiled_ci else
+            'Configuration defined · RTL not yet qualified'
+        )
+        cards.append(
+            '<a class="project-card" href="projects/' + pid + '/index.html">'
+            '<div class="eyebrow">' + escape(pid) + '</div><h2>' + name + '</h2>'
+            '<p>' + escape(project['subtitle']) + '</p><p class="muted">' +
+            escape(status) + '</p><span class="project-open">Open project →</span></a>'
+        )
+        base = output / 'projects' / pid
+        (base / 'data').mkdir(parents=True, exist_ok=True)
+        selected=project_entries(entries,pid,legacy_id)
+        if selected and qualification=='source_contract_only':
+            raise ValueError('source-only project cannot have runtime evidence')
+        workflow_url = (f'https://github.com/{repository}/actions/workflows/'
+                        'project-compile.yml')
+        files = [
+            {'role': 'Project configuration', 'path': project['config'],
+             'location': 'published', 'url': '../../' + project['config']},
+            {'role': 'Shared AXI and NoC contract',
+             'path': 'config/interface_contracts.yaml', 'location': 'published',
+             'url': '../../config/interface_contracts.yaml'},
+            {'role': 'Pinned IP selection', 'path': 'config/ip.lock.yaml',
+             'location': 'published', 'url': '../../config/ip.lock.yaml'},
+            {'role': 'Shared Bender source manifest', 'path': 'Bender.yml',
+             'location': 'published', 'url': '../../Bender.yml'},
+            {'role': 'Project build recipe', 'path': 'tools/project_build.py',
+             'location': 'repository',
+             'url': f'https://github.com/{repository}/blob/{sha}/tools/project_build.py'},
+        ]
+        if published:
+            for role, path in [
+                ('Selected SoC RTL top', project['generated_source']),
+                ('NoC RTL wrapper', 'gen/supernoc/soc_noc.sv'),
+                ('Whole-chip testbench', 'gen/chip/full_chip_tb.sv'),
+                ('NoC RTL inventory', 'gen/noc/floonoc/manifest.json'),
+                ('Chip source manifest', 'gen/chip/manifest.json'),
+                ('Selected variant review top',
+                 f'gen/projects/{pid}/variants/default/rtl/soc_top.sv'),
+                ('Selected variant manifest',
+                 f'gen/projects/{pid}/variants/default/manifest.json'),
+                ('Topology JSON', 'gen/diagrams/noc-topology.json'),
+                ('AXI monitor inventory', 'gen/supernoc/axi_monitors.json')
+            ]:
+                candidate = ROOT / path
+                if not candidate.is_file() or candidate.is_symlink():
+                    raise ValueError('missing required generated project file: ' + path)
+                files.append({'role': role, 'path': path,
+                              'location': 'published', 'url': '../../' + path})
+        elif compiled_ci:
+            for role, path in [
+                ('Selected SoC RTL top', 'chip/soc_top.sv'),
+                ('Generated NoC wrapper', 'supernoc/soc_noc.sv'),
+                ('Whole-chip testbench', 'chip/full_chip_tb.sv'),
+                ('Complete selected compiler filelist', 'chip/sources.f'),
+                ('Project compilation verdict', 'chip/compile-result.json'),
+                ('Verilator diagnostics', 'chip/compile.log'),
+                ('FlooGen instance manifest', 'noc/floonoc/manifest.json'),
+                ('Selected RTL and boot inventory', 'manifest.json')
+            ]:
+                files.append({'role': role, 'path': path, 'location': 'ci_artifact',
+                              'url': workflow_url})
+        boot=(boots or {}).get(pid)
+        if boot and boot["config_sha256"] != project["config_sha256"]:
+            boot=None
+        boot_status = ('<p class="scope-note">Native CPU cold boot: no verified '
+                       "project-owned result is available.</p>")
+        if boot and (published or compiled_ci):
+            label = "PASS" if boot["status"] == "passed" else "FAIL"
+            scope_label = "Current source" if boot["current_source"] else "Historical source"
+            boot_status = ('<p class="scope-note">Native CPU cold boot: <strong>' +
+                           scope_label + ' ' + label + '</strong> · tested <code>' +
+                           escape(boot["tested_sha"][:12]) + '</code> · <a href="' +
+                           escape(boot["run_url"], quote=True) + '">GitHub Actions run</a>' +
+                           ''.join(' · <a href="' + escape(path, quote=True) + '">' +
+                                   escape(name) + '</a>' for name,path in boot["logs"].items()) +
+                           '. Boot is not routed protocol or payload qualification.</p>')
+        if not (published or compiled_ci):
+            boot_status = ''
+            boot = None
+        data = dict(project, native_boot=boot, runs=[
+            {'target': e.get('target'), 'path': e.get('path'),
+             'source_sha': e.get('source_sha'), 'passed': e.get('passed')}
+            for e in selected
+        ], site_source_sha=sha, files=files,
+            selected_compile_workflow=workflow_url,
+            historical_run_records_present=bool(selected),
+            current_source_functional_pass=any(
+                e.get('project_id') == pid and
+                e.get('source_sha') == sha and
+                e.get('passed') is True for e in selected))
+        dump(base / 'data/project.json', data)
+        info = ('<div class="eyebrow">' + escape(pid) +
+                '</div><h1>' + name + '</h1><p class="lede">' +
+                escape(project['subtitle']) + '</p>')
+        explorer = project.get('architecture_explorer')
+        if explorer and not (output / explorer).is_file():
+            raise ValueError('catalog-selected project explorer was not published: ' + explorer)
+        architecture_href = 'architecture.html'
+        nav = ('<div class="actions">'
+               '<a href="index.html">Overview</a>'
+               '<a href="' + architecture_href + '">Architecture</a>'
+               '<a href="fabric.html">Fabric routes</a>'
+               '<a href="address-map.html">Addresses</a>'
+               '<a href="files.html">RTL &amp; files</a>'
+               '<a href="runs.html">Test runs</a></div>')
+        scope = ('<p class="scope-note">Generated design. Test outcomes are '
+                 'qualified per original run and tested source; an older PASS '
+                 'is not a PASS on this source.</p>' if published else
+                 '<p class="scope-note">Selected RTL generated and compiled '
+                 'in CI. Check the selected commit and archived build verdict; '
+                 'no functional AXI PASS is inferred from compilation.</p>'
+                 if compiled_ci else
+                 '<p class="scope-note">Design configuration only. No RTL '
+                 'compile or functional simulation qualified.</p>')
+        overview = (info + nav + scope + boot_status +
+                    '<h2>Subsystems</h2><p>' +
+                    escape(' · '.join(project['subsystems'])) +
+                    '</p><h2>Memory targets</h2><p>' +
+                    escape(' · '.join(project['memory_targets'])) + '</p>'
+                    '<h2>Design sources</h2><p><a href="files.html">'
+                    'Selected top RTL, NoC and input manifests</a></p>')
+        addresses = (
+            '<div class="scroll"><table><thead><tr><th>Plane</th>'
+            '<th>Target</th><th>Base</th><th>Size</th></tr></thead><tbody>' +
+            ''.join(
+                '<tr><td>' + escape(plane) + '</td><td><code>' +
+                escape(item['name']) + '</code></td><td><code>' +
+                escape(str(item['base'])) + '</code></td><td><code>' +
+                escape(str(item['size'])) + '</code></td></tr>'
+                for plane in ('data', 'config')
+                for item in project['address_map'][plane]
+            ) + '</tbody></table></div>'
+            '<p class="muted">Address allocation does not imply a qualified '
+            'transaction or verified real memory controller.</p>')
+        if pid == legacy_id:
+            addresses += (
+                '<p><a href="../../address-map.html">Open PCIe and DDR register '
+                'definitions for this chip</a>. Observed accesses remain in '
+                '<a href="runs.html">individual test reports</a>.</p>')
+        file_rows = ''.join(
+            '<tr><td>' + escape(item['role']) + '</td>'
+            '<td><code>' + escape(item['path']) + '</code></td>'
+            '<td><a href="' + escape(item['url'], quote=True) + '">' +
+            ('Open file' if item['location'] == 'published' else
+             'Open source' if item['location'] == 'repository' else
+             'CI artifact') + '</a></td></tr>'
+            for item in files
+        )
+        files_page = (
+            '<p>Selected top, build inputs, generated NoC and testbench '
+            'sources for this project. All files retain their own source '
+            'identity; external IP remains pinned by the shared lockfile.</p>' +
+            ('<p class="scope-note">CI-generated RTL is stored in the '
+             '<a href="' + escape(workflow_url, quote=True) +
+             '">project compile workflow</a> under the artifact named '
+             '<code>project-compile-' + escape(pid) +
+             '-&lt;run_id&gt;</code>. Open the latest successful run '
+             'for the matching source SHA, then download its artifact. '
+             'These files are not copied into the static website.</p>'
+             if compiled_ci else '') +
+            '<div class="scroll"><table><thead><tr><th>Purpose</th>'
+            '<th>Path</th><th>Location</th></tr></thead><tbody>' +
+            file_rows + '</tbody></table></div>' +
+            '<p><a href="data/project.json">Machine-readable selected file '
+            'index and source fingerprints</a></p>'
+        )
+        if selected:
+            run_rows = ''.join(
+                '<li><a href="../../' + escape(e['path'], quote=True) + '">' +
+                escape(str(e['target'])) + '</a> · ' +
+                ('Recorded PASS' if e.get('passed') is True else
+                 'Recorded FAIL' if e.get('passed') is False else
+                 'Outcome unavailable') + ' · tested <code>' +
+                escape(str(e.get('source_sha', 'unknown'))[:12]) +
+                '</code></li>' for e in selected if e.get('path')
+            )
+            runs = ('<p class="scope-note">Per-run source, selected variant '
+                    'and captured traffic are authoritative.</p>'
+                    '<ul class="list">' + run_rows + '</ul>')
+            if pid==legacy_id:
+                runs+='<p><a href="../../runs.html">Full archived test viewer for this project</a></p>'
+        else:
+            runs = ('<p class="empty">No project-qualified traffic-test rows are published. '
+                    'Other project results are not substituted.</p>')
+        runs = boot_status + runs
+        # Every project uses the exact SAME architecture page and diagram
+        # renderer. A project-owned detailed compiler-parsed explorer is an
+        # optional drill-down, not an alternate main architecture UI.
+        template = (ROOT/'tools/templates/site_project_hierarchy.html').read_text()
+        hierarchy = json.dumps({
+            'id': pid, 'title': project['title'],
+            'config': project['config'],
+            'config_sha256': project['config_sha256'],
+            'qualification': qualification,
+            'design': project['design'],
+            'layout': project.get('layout'),
+            'address_map': project['address_map'],
+        }, separators=(',', ':')).replace('<', '\\u003c')
+        topology_js = (ROOT/'tools/templates/site_project_topology.js').read_text()
+        composition_js = (ROOT/'tools/templates/site_project_composition.js').read_text()
+        if topology_js.count('/*__COMPOSITION_IMPL__*/') != 1:
+            raise ValueError('missing project composition renderer insertion point')
+        topology_js = topology_js.replace('/*__COMPOSITION_IMPL__*/', composition_js)
+        detailed = (
+            '<div class="actions"><a href="../../' +
+            escape(explorer, quote=True) +
+            '">Open detailed generated RTL / router / signal explorer</a></div>'
+            if explorer else
+            '<p class="muted">Compiler-parsed RTL/router-level explorer '
+            'not published for this project. Build source files and '
+            'compile verdicts remain available under RTL &amp; files.</p>'
+        )
+        architecture = (info + nav +
+                        template.replace('__PROJECT_HIERARCHY_JSON__', hierarchy)
+                                .replace('__PROJECT_TOPOLOGY_JS__', topology_js)
+                                .replace('__PROJECT_EVIDENCE_SCOPE__', scope) +
+                        detailed + architecture_compiler_links(selected, '../../', repository))
+        pages = {
+            'index.html': overview,
+            'architecture.html': architecture,
+            'fabric.html': info + nav + project_fabric_page(
+                project,default_fabric if pid==legacy_id else None),
+            'address-map.html': info + nav + scope + addresses,
+            'files.html': info + nav + scope + files_page,
+            'runs.html': info + nav + scope + runs,
+        }
+        for filename, body in pages.items():
+            (base / filename).write_text(
+                shell(project['title'], body,
+                      Path('projects') / pid / filename, repository, sha))
+    chooser = (ROOT / 'tools/templates/site_projects.html').read_text()
+    chooser = chooser.replace('__PROJECT_CARDS__', ''.join(cards))
+    (output / 'index.html').write_text(
+        shell('Choose a chip project', chooser, Path('index.html'), repository, sha))
+    dump(output / 'data/projects.json',
+         {'schema_version': 1, 'site_source_sha': sha,
+          'projects': [{k: v for k, v in p.items()
+                        if k not in ('layout', 'address_map')}
+                       for p in projects]})
 
 
 def shell(title,body,relative,repository,sha):
@@ -1087,8 +2210,33 @@ def shell(title,body,relative,repository,sha):
     if prefix=='.':prefix=''
     else:prefix+='/'
     template=(ROOT/'tools/templates/site.html').read_text()
-    navigation=''.join(f'<a href="{prefix}{path}">{label}</a>' for path,label in
-                       [('index.html','Overview'),('topology.html','Topology'),('explorer.html','Chip architecture'),('fabric.html','Fabric Explorer'),('address-map.html','Address Map'),('runs.html','Test runs'),('docs.html','Documentation'),('reference.html','Source data')])
+    relative_parts=Path(relative).parts
+    if len(relative_parts)>=3 and relative_parts[0]=='projects':
+        # Projects can scale to many without adding global legacy links to
+        # an unrelated project's header. Project-id is catalog validated.
+        base='projects/'+relative_parts[1]+'/'
+        navigation_items=[
+            ('index.html','Projects'), (base+'index.html','Overview'),
+            (base+'architecture.html','Architecture'),
+            (base+'fabric.html','Fabric routes'),
+            (base+'address-map.html','Addresses'),
+            (base+'files.html','RTL & files'),
+            (base+'runs.html','Test runs'),
+            ('docs.html','Documentation')]
+    else:
+        navigation_items=[('index.html','Projects'),('soc-overview.html','Overview'),
+                          ('topology.html','Topology'),('explorer.html','Chip architecture'),
+                          ('fabric.html','Fabric routes'),('address-map.html','Addresses'),
+                          ('runs.html','Test runs'),('docs.html','Documentation'),
+                          ('reference.html','Source data')]
+    active=('docs.html' if str(relative).startswith('docs/') or str(relative)=='readme.html'
+            else 'runs.html' if str(relative).startswith('runs/')
+            else ('projects/'+relative_parts[1]+'/'+relative_parts[-1])
+            if len(relative_parts)>=3 and relative_parts[0]=='projects'
+            else str(relative) if str(relative) in {path for path,_ in navigation_items} else '')
+    navigation=''.join(
+        f'<a href="{prefix}{path}"'+(' aria-current="page"' if path==active else '')+
+        f'>{label}</a>' for path,label in navigation_items)
     return (template.replace('__TITLE__',escape(title)).replace('__NAV__',navigation).replace('__HOME__',prefix+'index.html')
             .replace('__CONTENT__',body).replace('__SOURCE__',escape(sha[:12]))
             .replace('__REPO__',f'https://github.com/{repository}/tree/{sha}'))
@@ -1135,6 +2283,37 @@ def markdown_pages(output,repository,sha):
     return listing
 
 
+def ddr_mr_views(entries, output):
+    """Source-proven per-test DRAM MR writes; never infer from a CSR map.
+
+    A previous successful run must retain both its exact evidence file and
+    passive DFI protocol capture. Missing/old artifacts stay unavailable.
+    """
+    from ddr_mr_report import read_evidence
+    views=[]
+    for item in entries:
+        if (item.get('target') not in ('ddr4-standalone','chip-ddr4-real','chip-ethernet-ddr-pcie')
+                or item.get('passed') is not True or
+                (not item.get('axi') and 'dfi' not in item.get('protocols', []))):
+            continue
+        folder=output/Path(item['path']).parent
+        raw=folder/'ddr4_mrs_evidence.json'
+        protocol=folder/'protocol-transactions.json'
+        if not raw.is_file() or not protocol.is_file():
+            continue
+        evidence=read_evidence(raw,protocol)
+        views.append({
+            'label': item['target']+' · CI '+str(item['run_id']),
+            'target':item['target'],
+            'run_id':item['run_id'],
+            'source_sha':item['source_sha'],
+            'report_href':item['path'],
+            'evidence_href':(Path(item['path']).parent/'ddr4_mrs_evidence.json').as_posix(),
+            'evidence':evidence,
+        })
+    return views[:16]
+
+
 def ddr_csr_views(entries, output):
     """Only source-verified, successful DDR run JSON can supply DDR CSR rows.
 
@@ -1161,14 +2340,72 @@ def ddr_csr_views(entries, output):
                            'native_LiteDRAM_generated_CSR_not_bus_coverage'
                            for r in regions[0]['registers'])):
             continue
+        # The static address-map page may reuse a tested variant's *register
+        # definitions*, but never its observed read/write counts. The original
+        # per-test report retains those exact observations and provenances.
+        static_model = json.loads(json.dumps(model))
+        for region in static_model['regions']:
+            region.pop('observations', None)
+            for register in region.get('registers', []):
+                register.pop('observations', None)
         views.append({
             'label': f"Real LiteDRAM · {item['target']} · {item['run_id']}",
             'source_sha': item['source_sha'],
             'run_id': item['run_id'],
             'report_href': item['path'],
-            'catalog': model,
+            'catalog': static_model,
         })
     return views[:12]
+
+
+def combined_source_review(source_root, site_root):
+    """Link only the checked generated snapshots, never a run or bit-level claim."""
+    from design_explorer import source_text_diff
+    from generate_combined_variant import VARIANT, verify_published_tree
+
+    cfg = source_root / 'config/soc.yaml'
+    project = yaml.safe_load(cfg.read_text())['name']
+    if not re.fullmatch(r'[a-z][a-z0-9_]*', project):
+        raise ValueError('invalid generated project name')
+    base = Path('gen/projects') / project / 'variants'
+    combined = base / VARIANT
+    if not (source_root / combined).exists() and not (source_root / combined).is_symlink():
+        return ''
+    selected = verify_published_tree(source_root / combined, cfg)
+    default = base / 'default'
+    default_rtl = default / 'rtl/soc_top.sv'
+    combined_rtl = combined / 'rtl/soc_top.sv'
+    default_manifest = json.loads((source_root / default / 'manifest.json').read_text())
+    default_bytes = (source_root / default_rtl).read_bytes()
+    if 'rtl/soc_top.sv' not in selected['files']:
+        raise ValueError('combined generated review top is not hash-bound')
+    if (default_manifest.get('project') != project
+            or default_manifest.get('variant') != 'default'
+            or default_manifest.get('source') != 'gen/chip/soc_top.sv'
+            or default_manifest.get('generated_sv_sha256') != hashlib.sha256(default_bytes).hexdigest()
+            or default_bytes != (site_root / 'gen/chip/soc_top.sv').read_bytes()):
+        raise ValueError('default generated review top differs from its source or manifest')
+    diff = source_text_diff(source_root / default_rtl, source_root / combined_rtl,
+                            default_rtl.as_posix(), combined_rtl.as_posix())
+    diff_path = Path('data/default-vs-combined-top.diff')
+    (site_root / diff_path).write_text(
+        '# SHA-checked generated top text; not an elaborated or semantic diff.\n'
+        f'# {diff["total"]} diff lines' + (' (first 500 shown)' if diff['truncated'] else '') +
+        '\n' + '\n'.join(diff['diff_lines']) + '\n')
+    links = (
+        ('Default generated top', default_rtl),
+        ('Combined selected top', combined_rtl),
+        ('Top RTL text diff', diff_path),
+        ('Combined source hashes', combined / 'manifest.json'),
+        ('Portable compiler source order', combined / 'compiler/sources.f'),
+    )
+    actions = ''.join(f'<a href="{path.as_posix()}">{label}</a>' for label, path in links)
+    return ('<details id="arch-combined-source" class="arch-signal-panel">'
+            '<summary>Review default and combined RTL sources</summary>'
+            '<p class="muted">SHA-checked generated source only. The combined Ethernet, DDR and '
+            f'PCIe compiler list identifies {selected["source_count"]} source inputs. '
+            'The top text diff does not show elaborated connections or observed traffic.</p>'
+            f'<div class="actions">{actions}</div></details>')
 
 
 def build(output,evidence,repository,sha,config):
@@ -1179,16 +2416,33 @@ def build(output,evidence,repository,sha,config):
     for name in ('gen','config'):shutil.copytree(ROOT/name,output/name)
     for name in ('Bender.yml','Bender.lock'):shutil.copyfile(ROOT/name,output/name)
     docs=markdown_pages(output,repository,sha)
-    runs,entries,notes=evidence_index(evidence,output,repository)
+    runs,entries,notes=evidence_index(evidence,output,repository,site_sha=sha)
+    from project_catalog import projects
+    catalog_projects=projects(ROOT)
+    legacy=default_project(catalog_projects)
+    if legacy is None:
+        raise ValueError('default SoC required for compatibility reports')
+    legacy_id=legacy['id']
+    legacy_entries=project_entries(entries,legacy_id,legacy_id)
+    # The root reports and their compiled topology are the historical default
+    # project. Cross-project reports retain their own canonical URLs and project
+    # ledger but must not feed this project's views or timing attestation.
+    run_key=lambda entry:(entry['run_id'],entry['attempt'])
+    project_only={run_key(e) for e in entries if e.get('project_id',legacy_id)!=legacy_id}
+    project_only.difference_update(run_key(e) for e in legacy_entries)
+    legacy_runs=[run for run in runs if (run['id'],run['run_attempt']) not in project_only]
     import fabric_report
     fabric = fabric_report.load(ROOT)
     catalog=yaml.safe_load((ROOT/'config/regression.yaml').read_text())
     source_scenario=json.loads((ROOT/'config/scenarios/cpu-bfm-ddr-roundtrip.json').read_text())
     flow_intents=intended_flow_catalog(catalog,scenario=source_scenario)
+    from test_identity import catalog as identity_catalog
+    test_names={target:'/'.join(identity)
+                for identity,target in identity_catalog(catalog['tests']).items()}
     noc=json.loads((ROOT/'gen/noc/floonoc/manifest.json').read_text())
     chip=json.loads((ROOT/'gen/chip/manifest.json').read_text())
     monitors=json.loads((ROOT/'gen/supernoc/axi_monitors.json').read_text())
-    fabric_report.attach_one_beat_observations(fabric, entries, output, sha)
+    fabric_report.attach_one_beat_observations(fabric, legacy_entries, output, sha)
     coverage=fabric['latency_table']['evidence_coverage']
     print("FABRIC COVERAGE: " + json.dumps({
         'source_sha':sha,'status':coverage['status'],
@@ -1212,8 +2466,13 @@ def build(output,evidence,repository,sha,config):
     dump(output/'data/csr-source-coverage.json',source_coverage)
     dump(output/'data/soc-address-map.json',address_catalog)
     dump(output/'data/test-intents.json',flow_intents)
-    ddr_views = ddr_csr_views(entries, output)
+    ddr_views = ddr_csr_views(legacy_entries, output)
     dump(output/'data/ddr-csr-verified-runs.json', ddr_views)
+    from ddr_mr_report import layout as mr_layout
+    mr_catalog=mr_layout(ROOT/'csr/rdl/ddr4_mode_registers.rdl')
+    dump(output/'data/ddr4-mr-definitions.json', mr_catalog)
+    ddr_mr_evidence=ddr_mr_views(legacy_entries, output)
+    dump(output/'data/ddr4-mr-verified-runs.json', ddr_mr_evidence)
     (output/'data/soc-data-memories.rdl').write_text(address_map.memory_rdl_view(address_catalog))
     if csr_ready:
         for filename in ('csr-map.json','soc_csr_bases.h','soc_boot_reset_ctrl_regs.h','boot_reset_ctrl_types.h'):
@@ -1264,15 +2523,33 @@ def build(output,evidence,repository,sha,config):
     dataset={'schema_version':1,'title':config['title'],'source_sha':sha,'repository':repository,
              'production_dma_header_sha256':(hashlib.sha256(
                  (output/'data/soc_dma_shim_regs.h').read_bytes()).hexdigest() if csr_ready else None),
-             'built_at':datetime.now(timezone.utc).isoformat(),'runs':runs,'entries':entries,
+             'built_at':datetime.now(timezone.utc).isoformat(),'runs':legacy_runs,'entries':legacy_entries,
              'notes':notes,'documents':docs,'networks':noc['networks'],'chip':chip,
              'monitors':monitors['monitors'],'fabric':fabric['summary'],'tests':catalog['tests'],
-             'test_intents':flow_intents}
+             'test_names':test_names,'test_intents':flow_intents}
     dump(output/'data/site.json',dataset)
     data=json.dumps(dataset,separators=(',',':')).replace('<','\\u003c')
+    isolated_checks=[e for e in entries if e.get('evidence_scope')==connected.SCOPE]
+    isolated_keys={run_key(e) for e in isolated_checks}
+    runs_data=json.dumps(dict(dataset,
+        runs=[r for r in runs if (r['id'],r['run_attempt']) not in project_only
+              or (r['id'],r['run_attempt']) in isolated_keys],
+        # Retain the evidence index's order without changing project ownership.
+        entries=[e for e in entries if e.get('project_id',legacy_id)==legacy_id
+                 or e.get('evidence_scope')==connected.SCOPE]),
+        separators=(',',':')).replace('<','\\u003c')
     for page in ('index','topology','explorer','fabric','address-map','runs','docs','reference'):
-        body=(ROOT/('tools/templates/site_'+page+'.html')).read_text().replace('__SITE_DATA__',data)
+        body=(ROOT/('tools/templates/site_'+page+'.html')).read_text().replace('__SITE_DATA__',runs_data if page=='runs' else data)
+        if page in ('fabric','runs','address-map'):
+            body=('<p class="scope-note">Chip design: <a href="projects/'+escape(legacy_id)+
+                  '/index.html">'+escape(legacy['title'])+'</a> only. '
+                  '<a href="index.html">Choose another chip design</a>.'+
+                  (' Isolated checker evidence is listed separately and is not chip-design coverage.'
+                   if page=='runs' and isolated_checks else '')+'</p>')+body
         if page=='explorer':
+            body = body.replace('__COMBINED_SOURCE_REVIEW__', combined_source_review(ROOT, output))
+            body = body.replace('__ARCH_COMPILER_PROVENANCE__',
+                                architecture_compiler_links(legacy_entries, '', repository))
             graph_data = json.dumps(design_graph, separators=(',', ':')).replace('<','\\u003c')
             body = body.replace('__GRAPH_DATA__',graph_data)
             signal_data = json.dumps(signal_inventory, separators=(',', ':')).replace('<','\\u003c')
@@ -1287,13 +2564,15 @@ def build(output,evidence,repository,sha,config):
             link_runs = [
                 {'run_id': e['run_id'], 'attempt': e['attempt'],
                  'target': e['target'], 'recorded_at': e['recorded_at'],
+                 'canonical_id': e.get('canonical_id'), 'evidence_only': e.get('evidence_only', False),
                  'source_sha': e['source_sha'], 'passed': e['passed'],
                  'workflow': e['workflow'],
                  'report_path': e['path'].rsplit('/',1)[0] + '/protocols.html',
                  'axi_report_path': e['path'],
-                 'raw_path': e['path'].rsplit('/',1)[0] + '/protocol-transactions.json',
+                 'raw_path': (Path(e['path']).parent/e.get('compressed_assets',{}).get(
+                     'protocol-transactions.json','protocol-transactions.json')).as_posix(),
                  'links': e['protocol_links']}
-                for e in entries if e.get('protocol_links')
+                for e in legacy_entries if e.get('protocol_links')
             ]
             protocol_links_json=json.dumps(link_runs,separators=(',',':')).replace('<','\\u003c')
             body=body.replace('__PROTOCOL_LINK_DATA__',protocol_links_json)
@@ -1304,6 +2583,8 @@ def build(output,evidence,repository,sha,config):
             body=body.replace('__ADDRESS_MAP_DATA__',map_json)
             ddr_json = json.dumps(ddr_views,separators=(',',':')).replace('<','\\u003c')
             body=body.replace('__DDR_CSR_VARIANTS__',ddr_json)
+            mr_json=json.dumps(mr_catalog,separators=(',',':')).replace('<','\\u003c')
+            body=body.replace('__DDR_MR_CATALOG__',mr_json)
             details=('<a href="data/csr-map.json">Generated CSR metadata</a> · '
                      '<a href="data/soc_boot_reset_ctrl_regs.h">Reset CSR C header</a> · '
                      '<a href="data/soc_dma_shim_regs.h">Production DMA CSR C header</a> · '
@@ -1318,11 +2599,22 @@ def build(output,evidence,repository,sha,config):
         if page=='runs':
             # Trusted static JavaScript, not CI-supplied executable HTML.
             traffic_js=(ROOT/'tools/templates/site_runs_traffic.js').read_text()
-            body=body.replace('__RUN_TRAFFIC_JS__',traffic_js)
+            body=capture_reader(body.replace('__RUN_TRAFFIC_JS__',traffic_js))
         if page=='fabric':
             fabric_data=json.dumps(fabric,separators=(',',':')).replace('<','\\u003c')
             body=body.replace('__FABRIC_DATA__',fabric_data)
-        (output/(page+'.html')).write_text(shell(config['title'],body,Path(page+'.html'),repository,sha))
+        published_page = 'soc-overview.html' if page == 'index' else page + '.html'
+        (output/published_page).write_text(
+            shell(config['title'], body, Path(published_page), repository, sha))
+    project_pages(output,catalog_projects,entries,repository,sha,
+                  boots=boot_evidence.publish(evidence,output,sha),default_fabric=coverage)
+    # All Python verification and rendering above saw the original bytes.
+    # This last step compresses storage only, without dropping report entries.
+    compress_originals(output,entries)
+    byte_count=sum(f.stat().st_size for f in output.rglob('*') if f.is_file())
+    if byte_count>1000**3:
+        raise ValueError(f'Pages size limit exceeded: {byte_count:,} bytes after lossless packing')
+    print(f'PAGES FILE BYTES: {byte_count:,}',flush=True)
     return dataset
 
 
@@ -1339,7 +2631,10 @@ def main():
         site=client.pages();print('PAGES_URL='+site['html_url']);return
     config=yaml.safe_load((ROOT/'config/publication.yaml').read_text())
     if config['schema_version']!=1:raise ValueError('unsupported publication schema')
-    if args.collect:collect(client,config,args.evidence)
+    if args.collect:
+        legacy=(yaml.safe_load((ROOT/'config/publication-legacy.yaml').read_text())
+                if client.repository=='r987r/xezim-hello-world' else None)
+        collect(client,config,args.evidence,legacy)
     sha=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
     result=build(args.output,args.evidence,args.repository,sha,config)
     print(f'Built {len(result["documents"])} docs, {len(result["runs"])} CI runs, {len(result["entries"])} test-result pages at {args.output}')

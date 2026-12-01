@@ -5,6 +5,8 @@ on:
     paths:
       - 'rtl/io/ethernet0/**'
       - 'dv/ethernet0/**'
+      - 'tools/test_identity.py'
+      - 'tools/run_workspace.py'
       - '.github/workflows/ethernet-mvp.yml'
   workflow_dispatch:
 permissions:
@@ -30,9 +32,11 @@ jobs:
           python3 tools/ip_fetch.py verilog_axi
           python3 -m unittest tests.test_ethernet_chip_variant -v
       - name: Elaborate actual GMII MAC to CQ writer connectivity
+        id: native-mvp
         run: |
           python3 - <<'PY'
           from dv.ethernet0.run_mac_gmii import fetch_pinned
+          from dv.ethernet0.native_workspace import run_existing_icarus
           from pathlib import Path
           import subprocess
           root=Path.cwd()
@@ -65,33 +69,20 @@ jobs:
               root/".tools/verilog_axi/rtl/axi_ram.v",
               root/"dv/ethernet0/ethernet0_rx_mvp_tb.v",
           ))
-          from cocotb_test.simulator import run
-          run(simulator="icarus",verilog_sources=[str(p) for p in sources],
-              toplevel="ethernet0_rx_mvp_tb",
-              module="dv.ethernet0.tb_rx_mvp",
-              python_search=[str(root)],
-              sim_build=str(root/".tools/regression/ethernet-mvp/sim_build"),
-              timescale="1ns/1ps",waves=False)
+          run_existing_icarus("ethernet0-mvp-rx", sources)
           print("PASS real GMII RX -> SRAM packet -> 32-byte CQ AXI B and independent readback")
           sources.append(root/"dv/ethernet0/ethernet0_tx_mvp_tb.v")
-          run(simulator="icarus",verilog_sources=[str(p) for p in sources],
-              toplevel="ethernet0_tx_mvp_tb",
-              module="dv.ethernet0.tb_tx_mvp",
-              python_search=[str(root)],
-              sim_build=str(root/".tools/regression/ethernet-mvp/tx_sim_build"),
-              timescale="1ns/1ps",waves=False)
+          run_existing_icarus("ethernet0-mvp-tx", sources)
           print("PASS real SRAM TX descriptor -> GMII wire frame/FCS -> B-gated TX CQ")
           PY
-      - name: Archive structural source list
-        if: always()
-        run: |
-          mkdir -p .tools/regression/ethernet-mvp
-          git rev-parse HEAD > .tools/regression/ethernet-mvp/source-head.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ethernet-mvp-structural-${{ github.run_id }}
-          path: .tools/regression/ethernet-mvp/
+          path: |
+            .tools/runs/*/ethernet-standalone-default/gmii-rx-to-sram/${{ steps.native-mvp.outputs.ethernet0_mvp_rx_run_id || '_no-native-rx_' }}/
+            .tools/runs/*/ethernet-standalone-default/sram-to-gmii-tx/${{ steps.native-mvp.outputs.ethernet0_mvp_tx_run_id || '_no-native-tx_' }}/
+          include-hidden-files: true
           if-no-files-found: warn
   noc-axi-mux:
     runs-on: ubuntu-24.04
@@ -113,21 +104,39 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends verilator clang llvm lld
       - name: Resolve source-true chip Bender filelist and compile six-source AXI mux
+        id: chip-boot-source
         run: |
           set -euo pipefail
           python3 tools/regress.py chip-boot --stage files
-          test -f .tools/regression/chip-boot/sources.f
-          python3 - <<'PY'
+          filelist=$(PYTHONPATH=tools python3 - <<'PYRUN'
+          from pathlib import Path
+          import yaml
+          from run_workspace import selected_run_folder
+
+          root = Path.cwd()
+          name = "chip-boot"
+          plan = yaml.safe_load((root / "config/regression.yaml").read_text())["tests"][name]
+          workspace = selected_run_folder(root, name, plan)
+          if workspace is None:
+              raise SystemExit("missing selected chip-boot filelist workspace")
+          print((workspace / "sources.f").relative_to(root).as_posix())
+          PYRUN
+          )
+          test -f "$filelist"
+          printf 'filelist=%s\n' "$filelist" >> "$GITHUB_OUTPUT"
+          pinned_filelist="$RUNNER_TEMP/ethernet-pinned.f"
+          python3 - "$pinned_filelist" <<'PY'
+          import sys
           from dv.ethernet0.run_mac_gmii import fetch_pinned
-          with open('.tools/regression/ethernet-pinned.f','w') as out:
+          with open(sys.argv[1], 'w') as out:
               for directory,spec in fetch_pinned().values():
                   for module in spec['modules']:
                       print(directory/module,file=out)
           PY
           verilator --lint-only --timing -Wno-fatal \
             --top-module ethernet0_axi_mvp \
-            -f .tools/regression/chip-boot/sources.f \
-            -f .tools/regression/ethernet-pinned.f \
+            -f "$filelist" \
+            -f "$pinned_filelist" \
             rtl/io/ethernet0/ethernet0_axi_mvp.sv \
             rtl/io/ethernet0/ethernet0_mvp.v \
             rtl/io/ethernet0/ethernet0_rx_mvp.v \
@@ -145,10 +154,10 @@ jobs:
             .tools/verilog_axi/rtl/axi_dma_wr.v
           echo "PASS Ethernet0 six-initiator PULP AXI mux source elaboration"
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.chip-boot-source.outputs.filelist != ''
         with:
           name: ethernet-axi-mux-sources-${{ github.run_id }}
-          path: .tools/regression/chip-boot/sources.f
+          path: ${{ steps.chip-boot-source.outputs.filelist }}
           if-no-files-found: warn
   chip-real-noc:
     runs-on: ubuntu-24.04
@@ -177,13 +186,38 @@ jobs:
           python3 -m unittest tests.test_ethernet_chip_variant -v
           make check-generated
       - name: Run real generated chip Ethernet GMII to SRAM and modeled DDR
+        id: run-ethernet
         run: python3 tools/regress.py chip-ethernet
-      - name: Preserve full-chip real AXI, GMII and CQ report provenance
+      - name: Locate the selected chip-ethernet execution evidence
         if: always()
+        id: ethernet-execution
+        env:
+          SIMULATION_OUTCOME: ${{ steps.run-ethernet.outcome }}
+        run: |
+          PYTHONPATH=tools python3 - <<'PYRUN'
+          import os
+          from pathlib import Path
+          import yaml
+          from run_workspace import selected_run_folder
+
+          root = Path.cwd()
+          name = "chip-ethernet"
+          plan = yaml.safe_load((root / "config/regression.yaml").read_text())["tests"][name]
+          workspace = selected_run_folder(root, name, plan, stage="all")
+          if os.environ["SIMULATION_OUTCOME"] == "success" and (
+                  workspace is None or not (workspace / "result.json").is_file()):
+              raise SystemExit("successful Ethernet regression lacks canonical result")
+          if workspace is not None:
+              canonical_id = workspace.relative_to(root / ".tools/runs").as_posix()
+              with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
+                  print(f"canonical_id={canonical_id}", file=outputs)
+          PYRUN
+      - name: Preserve full-chip real AXI, GMII and CQ report provenance
+        if: always() && steps.ethernet-execution.outputs.canonical_id != ''
         uses: actions/upload-artifact@v4
         with:
           name: ethernet-chip-data-config-noc-${{ github.run_id }}
-          path: .tools/regression/chip-ethernet/
+          path: ${{ format('.tools/runs/{0}/', steps.ethernet-execution.outputs.canonical_id) }}
           include-hidden-files: true
           if-no-files-found: warn
   chip-cpu-ethernet:
@@ -213,15 +247,52 @@ jobs:
           python3 -m unittest tests.test_ethernet_chip_variant -v
           make check-generated
           python3 tools/regress.py chip-ethernet-cpu --stage files
-          test -f .tools/regression/chip-ethernet-cpu/variant/cpu_dma.elf
-          test -f .tools/regression/chip-ethernet-cpu/variant/flash.hex
-          test -f .tools/regression/chip-ethernet-cpu/sources.f
+          PYTHONPATH=tools python3 - <<'PYRUN'
+          from pathlib import Path
+          import yaml
+          from run_workspace import selected_run_folder
+
+          root = Path.cwd()
+          name = "chip-ethernet-cpu"
+          plan = yaml.safe_load((root / "config/regression.yaml").read_text())["tests"][name]
+          workspace = selected_run_folder(root, name, plan, stage="files")
+          if workspace is None:
+              raise SystemExit("missing selected Ethernet CPU preflight workspace")
+          for member in ("variant/cpu_dma.elf", "variant/flash.hex", "sources.f"):
+              if not (workspace / member).is_file():
+                  raise SystemExit(f"missing Ethernet CPU preflight input: {member}")
+          PYRUN
       - name: Run actual PicoRV32 C queue CSR, GMII and B-gated CQ regression
+        id: run-ethernet-cpu
         run: python3 tools/regress.py chip-ethernet-cpu
-      - uses: actions/upload-artifact@v4
+      - name: Locate the selected chip-ethernet-cpu execution evidence
         if: always()
+        id: ethernet-cpu-execution
+        env:
+          SIMULATION_OUTCOME: ${{ steps.run-ethernet-cpu.outcome }}
+        run: |
+          PYTHONPATH=tools python3 - <<'PYRUN'
+          import os
+          from pathlib import Path
+          import yaml
+          from run_workspace import selected_run_folder
+
+          root = Path.cwd()
+          name = "chip-ethernet-cpu"
+          plan = yaml.safe_load((root / "config/regression.yaml").read_text())["tests"][name]
+          workspace = selected_run_folder(root, name, plan, stage="all")
+          if os.environ["SIMULATION_OUTCOME"] == "success" and (
+                  workspace is None or not (workspace / "result.json").is_file()):
+              raise SystemExit("successful Ethernet regression lacks canonical result")
+          if workspace is not None:
+              canonical_id = workspace.relative_to(root / ".tools/runs").as_posix()
+              with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
+                  print(f"canonical_id={canonical_id}", file=outputs)
+          PYRUN
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.ethernet-cpu-execution.outputs.canonical_id != ''
         with:
           name: ethernet-cpu0-c-queue-cq-${{ github.run_id }}
-          path: .tools/regression/chip-ethernet-cpu/
+          path: ${{ format('.tools/runs/{0}/', steps.ethernet-cpu-execution.outputs.canonical_id) }}
           include-hidden-files: true
           if-no-files-found: warn

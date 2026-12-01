@@ -26,12 +26,13 @@ A `checked` record must link to `{"capture":"scoreboard","ref":"check123"}` and 
 ## Analyze an opt-in test artifact
 
 ```sh
+RUN="path/to/the/exact/canonical/BFM/run"
 python3 tools/action_evidence.py \
-  --plan .tools/regression/chip-dma-scenario/scenario-plan.json \
-  --events .tools/regression/chip-dma-scenario/action-events.jsonl \
-  --axi .tools/regression/chip-dma-scenario/axi-transactions.json \
-  --protocols .tools/regression/chip-dma-scenario/protocol-transactions.json \
-  --out .tools/regression/chip-dma-scenario/action-evidence.json \
+  --plan "$RUN/scenario-plan.json" \
+  --events "$RUN/action-events.jsonl" \
+  --axi "$RUN/axi-transactions.json" \
+  --protocols "$RUN/protocol-transactions.json" \
+  --out "$RUN/action-evidence.json" \
   --require-all
 ```
 
@@ -64,7 +65,7 @@ checker artifacts can add real accepted/completed/checked stages.
 
 The v2 row carries `scenario_id`, `plan_sha256`, `action_instance_id`, actor, phase, kind, stage, sequence, simulator timestamp (picoseconds), origin and optional evidence reference. A source-neutral `action-events.jsonl` stream is additive to current test-flow v1; it permits 1,200+ interleaved and repeated actions without the old one-required-step-per-run restriction.
 
-Follow-up implementations (owned by active #152, with cross-protocol matrix #158):
+Follow-up implementations (owned by active #152, including the cross-protocol matrix):
 - Wire each CPU/host/BFM/SV adapter to this event stream and correlate observed source/target transactions; do not presume driver-only evidence proves transfer completion.
 - Add independent byte/packet/descriptor/CQ checker artifacts, then memory allocation/lifetime and quiescence evidence.
 - Embed validated action timelines and buffer maps in the **existing per-run** `report.html` / GitHub Pages test explorer; don't make another run dashboard.

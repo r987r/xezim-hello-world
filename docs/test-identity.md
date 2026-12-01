@@ -15,7 +15,9 @@ xezim/boot-default/cpu-cold-boot/local-2c34a679e710
 - **simulator** is normalized from the actual regression `engine`; for
   example `cocotb-verilator` and Verilator lint use `verilator`, while
   native Xezim and compile-only Xezim use `xezim`. The Cocotb harness is
-  retained in the `engine` metadata, not treated as another simulator.
+  retained only in the original execution receipts, not as a second simulator
+  field in the public run index or a backend label in the report. Fabric
+  observations use the simulator from the same canonical identity.
 - **config_target** is derived from the resolved source scope, full-chip top,
   selected `firmware_mode`, boot relocation, synthesis define or alternate
   memory-config source. Its fingerprint includes the source-selected SoC,
@@ -56,11 +58,10 @@ No later version of the YAML can relabel an archived test.
   `runs/<workflow-id>-<attempt>/<old-target>/` paths for explicit comparison.
   They cannot be silently relabeled with the latest catalog or presented as
   current canonical test results.
-- The on-runner `.tools/regression/<selection-key>` scratch directory is
-  still a private temporary compatibility detail for workflows that resolve
-  source filelists by selection key. This is **not** a second public naming
-  scheme. Migrating this private scratch resolver and all upload scripts is
-  tracked separately in [#139](https://github.com/r987r/xezim-hello-world/issues/139); do not delete historical build evidence. 
+- Current registered runs and source preparations use `.tools/runs/`.
+  A source selection without a reviewed canonical producer is rejected before
+  writing any output, even if it reuses a known target name. Historical readers
+  remain read-only: never rewrite historical receipts.
 - The physical memory aperture, CSR bases, NoC configuration and IP
   version still come from `config/soc.yaml`, pinned manifests and
   the actual selected source closure. Renaming a test cannot swap an IP.
@@ -76,12 +77,19 @@ reused run ID, path traversal, external/symlink target or foreign identity
 fails closed. `verify_run` checks the on-disk identity, and
 `canonical_artifact` returns a safe, not-yet-existing path for a producer.
 
-This is a *partial migration primitive*, **not** a changed default
-`regress.py` root. All existing build/filelist caches and target-named scratch
-directories remain intentionally unchanged until each producer and its CI
-upload/postprocessor are migrated together. Never silently redirect a test
-writer without moving its compiled source/verifier dependencies, and never
-relabel previous Actions artifacts as canonical. The selected path conveys no
+The runner reserves canonical workspaces for the Xezim simulations, structural
+probes, standalone `dma-rtl`, and the Cocotb SuperNoC family. Dynamic boot
+and memory profiles claim the
+directory before generating inputs and publish the complete identity only
+after the selected filelist exists. Memory profiles archive and hash the
+effective YAML, including local overrides; custom config names use a content
+hash without exposing the caller's path. Static full-chip Verilator boot,
+its named-negative test, and boot latency use separate canonical run
+directories while sharing the verified compiled boot image. Registered
+combined source-only reviews take one explicit workspace, not the newest
+available run. Never silently redirect a test writer without moving its
+compiled source/verifier dependencies, and never relabel previous Actions
+artifacts as canonical. The selected path conveys no
 hardware PASS: real output still requires independent simulator/monitor
 evidence. Test with `python3 -m unittest tests.test_run_workspace -v`.
 
@@ -91,7 +99,7 @@ Add one regression YAML test entry with an explicit `logical_test`.
 Select its existing simulator/source/firmware/scenario fields. The identity
 resolver determines the canonical configuration and refuses any collision.
 A new runtime stimulus target still needs a real typed action adapter or a
-separately tracked #119 legacy exception; naming metadata can never waive
+legacy driver explicitly identified in the stimulus catalog under #152; naming metadata can never waive
 checker evidence, change the seed, or turn planned INIT/RUN/CHECK into
 observed execution.
 

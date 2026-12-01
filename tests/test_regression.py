@@ -29,6 +29,20 @@ class RegressionTests(unittest.TestCase):
         self.assertTrue({'memory-full', 'memory-sparse', 'boot-relocated',
                          'supernoc', 'supernoc-negative', 'noc-xezim'} <= set(names))
 
+    def test_list_displays_configured_names_and_preserves_invocation_selectors(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        output = StringIO()
+        with patch.object(sys, 'argv', ['regress.py', 'chip-boot', 'ddr-real', '--list']), \
+             patch.object(regress, 'run_target') as run_target, redirect_stdout(output):
+            self.assertEqual(regress.main(), 0)
+        run_target.assert_not_called()
+        self.assertEqual(output.getvalue().splitlines(), [
+            'verilator/soc-default/multicore-cold-boot\tinvoke: chip-boot',
+            'verilator/soc-ddr-cpu-dma/dma-controller-readback\tinvoke: chip-ddr4-real',
+        ])
+
     def test_opt_in_requires_explicit_suite_and_boolean(self):
         import tempfile
         for bad in ("boolean", "unlisted", "default"):
@@ -89,6 +103,31 @@ class RegressionTests(unittest.TestCase):
                     if mutation=='missing' else
                     'unsupported or unsafe executable scenario path'):
                     regress.load_config(cfg_path)
+
+    def test_config_drives_one_shared_compatible_scenario_source(self):
+        with tempfile.NamedTemporaryFile(
+                mode="w", prefix="scn_p1_", suffix=".json",
+                dir=ROOT/"config/scenarios", delete=False) as handle:
+            source = Path(handle.name)
+            handle.write((ROOT/"config/scenarios/cpu-bfm-ddr-roundtrip.json").read_text())
+        try:
+            cfg = copy.deepcopy(self.config)
+            relative = source.relative_to(ROOT).as_posix()
+            for name in ("chip-cpu-scenario", "chip-dma-scenario"):
+                cfg["tests"][name]["flow_plan"] = relative
+            with tempfile.TemporaryDirectory() as temp:
+                path = Path(temp)/"regression.yaml"
+                path.write_text(yaml.safe_dump(cfg))
+                selected = regress.load_config(path)
+                self.assertEqual(
+                    selected["tests"]["chip-cpu-scenario"]["flow_plan"], relative)
+                cfg["tests"]["chip-dma-scenario"]["flow_plan"] = (
+                    "config/scenarios/cpu-bfm-ddr-roundtrip.json")
+                path.write_text(yaml.safe_dump(cfg))
+                with self.assertRaisesRegex(ValueError, "must share one selected"):
+                    regress.load_config(path)
+        finally:
+            source.unlink(missing_ok=True)
 
     def test_report_configuration_fails_closed(self):
         for mutation in ('engine','clock','limit','field'):
@@ -170,24 +209,188 @@ class RegressionTests(unittest.TestCase):
                 rtl.write_text('module dut; wire changed; endmodule\n')
                 self.assertNotEqual(initial, sim_cocotb.build_fingerprint(plan))
 
-    def test_new_cocotb_target_does_not_inherit_noc_wrapper(self):
-        # An existing engine can be reused with a new Bender source target.
-        # Only the NoC source provider is allowed to add NoC packages/wrapper.
+    def test_static_and_structural_runs_share_canonical_workspace(self):
+        # Check workspace routing only, not compiler/RTL behavior.
+        originals = ('cpu-fetch', 'sram-synthesis', 'boot', 'boot-relocated',
+                     'memory', 'memory-full', 'memory-sparse', 'memory-negative',
+                     'chip-xezim-compile', 'noc-xezim', 'noc-verilator', 'chip-ddr4-real',
+                     'supernoc', 'supernoc-negative', 'supernoc-latency', 'chip-boot', 'chip-dma')
+        for name in originals:
+            with self.subTest(target=name):
+                self.assertTrue(regress.uses_canonical_workspace(
+                    name, self.config['tests'][name]))
+        for name in ('chip-ethernet-ddr-pcie',):
+            with self.subTest(target=name):
+                self.assertFalse(regress.uses_canonical_workspace(
+                    name, self.config['tests'][name]))
+
+    def test_supernoc_build_cache_is_independent_of_runtime_output(self):
+        from test_identity import selected, relative_path
+        catalog = self.config['tests']
+        names = ('supernoc', 'supernoc-negative', 'supernoc-latency')
+        plans = [copy.deepcopy(catalog[name]) for name in names]
+        self.assertEqual({p['build'] for p in plans}, {'.tools/supernoc-obj'})
+        self.assertFalse(plans[0].get('reuse_build', False))
+        self.assertTrue(all(p.get('reuse_build') for p in plans[1:]))
+        outputs = {relative_path(selected(name, p, run_id='local-012345abcdef'))
+                   for name, p in zip(names, plans)}
+        self.assertEqual(len(outputs), 3)
+        self.assertFalse(regress.uses_canonical_workspace('supernoc-other', plans[0]))
+        for change in ({'logical_test': 'different-test'}, {'firmware_mode': 'generated'},
+                       {'flow_plan': 'config/scenarios/custom.json'}):
+            self.assertFalse(regress.uses_canonical_workspace('supernoc', {**plans[0], **change}))
+
+    def test_only_the_existing_static_chip_dma_selection_is_canonical(self):
+        from test_identity import relative_path, selected
+
+        plan = self.config['tests']['chip-dma']
+        self.assertTrue(regress.uses_canonical_workspace('chip-dma', plan))
+        identity = selected('chip-dma', plan, run_id='local-012345abcdef')
+        self.assertEqual(relative_path(identity).as_posix(),
+                         'verilator/soc-default/dma-fabric-roundtrip/local-012345abcdef')
+        self.assertEqual(plan['build'], '.tools/chip-dma-obj')
+        self.assertFalse(regress.uses_canonical_workspace('chip-dma-other', plan))
+        for key, value in {
+            'logical_test': 'different-test', 'engine': 'verilator',
+            'sources': 'chip', 'top': 'full_chip_tb',
+            'bender_targets': ['chip_boot', 'dma'],
+            'firmware_mode': 'cpu_dma', 'flow_plan': 'config/scenarios/custom.json',
+            'memory_config': 'config/examples/memory-fabric-sparse.yaml',
+            'boot_relocate': 'custom-boot',
+        }.items():
+            with self.subTest(key=key):
+                self.assertFalse(regress.uses_canonical_workspace(
+                    'chip-dma', {**plan, key: value}))
+
+    def test_memory_override_hashes_the_effective_config_without_leaking_path(self):
+        from test_identity import config_target, sha
+
+        test = self.config['tests']['memory-full']
+        default = self.config['tests']['memory']
+        alternate, data, metadata = regress.select_memory_config(default, None)
+        self.assertFalse(alternate)
+        self.assertEqual(metadata, {'source': 'config/soc.yaml', 'sha256': sha(data)})
+        self.assertEqual(config_target(dict(default, memory_config_effective=metadata)),
+                         'memory-default')
+        sparse = 'config/examples/memory-fabric-sparse.yaml'
+        alternate, data, metadata = regress.select_memory_config(test, sparse)
+        self.assertTrue(alternate)
+        self.assertEqual(metadata, {'source': sparse, 'sha256': sha(data)})
+        self.assertEqual(config_target(dict(test, memory_config_effective=metadata)),
+                         'memory-memory-fabric-sparse')
+        self.assertNotEqual(test['memory_config'], sparse)
+        with tempfile.TemporaryDirectory() as tmp:
+            private = Path(tmp)/'caller path.yaml'
+            private.write_bytes(data)
+            _, selected_bytes, metadata = regress.select_memory_config(test, str(private))
+        self.assertEqual(selected_bytes, data)
+        self.assertEqual(metadata, {'source': 'custom', 'sha256': sha(data)})
+        self.assertEqual(config_target(dict(test, memory_config_effective=metadata)),
+                         f'memory-custom-{sha(data)[:12]}')
+
+    def test_run_owned_firmware_cannot_use_another_variants_build(self):
+        for name in ('chip-ethernet', 'chip-ethernet-cpu', 'chip-cpu-dma',
+                     'chip-pcie-host', 'chip-pcie-outbound', 'chip-cpu-scenario',
+                     'chip-dma-scenario'):
+            with self.subTest(target=name):
+                plan = self.config['tests'][name]
+                self.assertTrue(regress.uses_canonical_workspace(name, plan))
+                with self.assertRaisesRegex(ValueError, 'requires its own build'):
+                    regress.run_target(name, plan, None,
+                                       types.SimpleNamespace(stage='run'))
+                one = regress._private_firmware_build(plan, 'local-012345abcdef')
+                two = regress._private_firmware_build(plan, 'local-012345abcdee')
+                self.assertEqual(one.parent, ROOT / plan['build'])
+                self.assertNotEqual(one, two)
+                self.assertFalse(one.is_relative_to(ROOT / '.tools/runs'))
+
+    def test_csr_reset_selects_one_canonical_run_without_generic_variant_migration(self):
+        from test_identity import relative_path, selected
+        from run_workspace import uses_canonical_peakrdl_reset_workspace
+
+        target = 'chip-peakrdl-reset'
+        plan = self.config['tests'][target]
+        self.assertTrue(uses_canonical_peakrdl_reset_workspace(target, plan))
+        self.assertTrue(regress.uses_canonical_workspace(target, plan))
+        identity = selected(target, plan, run_id='local-012345abcdef')
+        self.assertEqual(relative_path(identity).as_posix(),
+                         'verilator/soc-peakrdl-reset/reset-ack-register-access/local-012345abcdef')
+        self.assertEqual(plan['build'], '.tools/chip-peakrdl-reset-obj')
+        self.assertEqual(plan['report']['address_map']['csr_map'], 'csr/csr-map.json')
+        self.assertFalse(uses_canonical_peakrdl_reset_workspace('another-csr-experiment', plan))
+        for key, value in {
+            'logical_test': 'other-csr-test', 'engine': 'xezim',
+            'sources': 'chip', 'top': 'full_chip_dma_tb',
+            'bender_targets': ['chip_boot', 'dma'], 'firmware_mode': 'cpu_dma',
+            'flow_plan': 'config/scenarios/other.json',
+        }.items():
+            with self.subTest(key=key):
+                self.assertFalse(uses_canonical_peakrdl_reset_workspace(
+                    target, {**plan, key: value}))
+        with self.assertRaisesRegex(ValueError, 'requires its own build'):
+            regress.run_target(target, plan, None, types.SimpleNamespace(stage='run'))
+
+    def test_combined_alias_from_alternate_config_fails_before_allocation(self):
+        from runtime_contract import validate_migration_inventory
+
+        original = regress.ddr_split.COMBINED
+        alias = 'chip-ethernet'
+        config = copy.deepcopy(self.config)
+        tests = config['tests']
+        tests[alias], tests[original] = tests[original], tests[alias]
+        names = {alias: original, original: alias}
+        for suite, targets in config['suites'].items():
+            config['suites'][suite] = [names.get(name, name) for name in targets]
+        # Both names are registered as opaque stimulus. The general
+        # inventory cannot distinguish this swap from the original config.
+        self.assertEqual(validate_migration_inventory(config),
+                         validate_migration_inventory(self.config))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            rtl = root/'other_tb.sv'
-            rtl.write_text('module other_tb; endmodule\n')
-            resolver = types.SimpleNamespace(sources=lambda test: ([str(rtl)], [], []))
-            options = types.SimpleNamespace(arg=[], memory_config=None, network=[], stage='files')
+            config_path = root / 'alternate.yaml'
+            config_path.write_text(yaml.safe_dump(config, sort_keys=False))
+            legacy = root / '.tools' / 'regression' / alias
+            legacy.mkdir(parents=True)
+            prior = legacy / 'prior-report.json'
+            prior.write_text('retained original bytes')
+            with (patch.object(regress, 'capture') as generate,
+                  patch.object(regress, 'Resolver') as resolver,
+                  patch.object(regress, 'select_combined_variant') as materialize):
+                for stage in ('files', 'build', 'run', 'all'):
+                    with self.subTest(stage=stage):
+                        with patch.object(sys, 'argv', [
+                                'regress.py', alias, '--config', str(config_path), '--stage', stage]):
+                            with self.assertRaisesRegex(ValueError, 'combined firmware requires'):
+                                regress.main()
+                        with (patch.object(regress, 'ROOT', root),
+                              self.assertRaisesRegex(ValueError, 'combined firmware requires')):
+                            regress.run_target(alias, tests[alias], None,
+                                               types.SimpleNamespace(stage=stage))
+                generate.assert_not_called()
+                resolver.assert_not_called()
+                materialize.assert_not_called()
+            self.assertEqual(list((root/'.tools').iterdir()), [legacy.parent])
+            self.assertEqual(list(legacy.iterdir()), [prior])
+            self.assertEqual(prior.read_text(), 'retained original bytes')
+
+    def test_unreviewed_cocotb_source_cannot_write_or_delete_legacy_output(self):
+        # A target name alone cannot authorize a different engine/source
+        # selection or an old target-scoped writer.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            legacy = root/'.tools/regression/memory'
+            legacy.mkdir(parents=True)
+            prior = legacy/'original.log'
+            prior.write_bytes(b'original historical bytes')
+            options = types.SimpleNamespace(stage='files')
             test = {'engine': 'cocotb-verilator', 'sources': 'other', 'top': 'other_tb',
                     'logical_test': 'axi-routing-smoke'}
-            # New unregistered legacy targets must now fail P1's strict
-            # adapter-policy gate. Reuse an approved temporary legacy target
-            # to test source-closure behavior without overriding that gate.
             with patch.object(regress, 'ROOT', root):
-                self.assertTrue(regress.run_target('memory', test, resolver, options))
-            plan = json.loads((root/'.tools/regression/memory/plan.json').read_text())
-            self.assertEqual(plan['sources'], [str(rtl)])
+                with self.assertRaisesRegex(ValueError, 'no canonical workspace'):
+                    regress.run_target('memory', test, None, options)
+            self.assertEqual(list(legacy.iterdir()), [prior])
+            self.assertEqual(prior.read_bytes(), b'original historical bytes')
+            self.assertFalse((root/'.tools/runs').exists())
 
 
 if __name__ == '__main__':

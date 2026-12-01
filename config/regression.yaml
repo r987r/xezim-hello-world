@@ -210,7 +210,7 @@ tests:
           address: '0x1000045c'
           actors: {'1': cpu0}
           steps: {'101': alloc_phys, '102': dma_roundtrip, '103': verify_memory}
-      axi: {scope: dut.u_noc, clock: clk, reset: rst_n, catalog: gen/supernoc/axi_monitors.json, actors: .tools/regression/chip-cpu-dma/variant/manifest.json, max_events: 500000, required_complete: true}
+      axi: {scope: dut.u_noc, clock: clk, reset: rst_n, catalog: gen/supernoc/axi_monitors.json, actors: variant/manifest.json, max_events: 500000, required_complete: true}
   chip-cpu-scenario:
     logical_test: dma-sram-ddr-roundtrip
     # Same generated soc_top and full_chip_tb checker, but real PicoRV32 runs
@@ -227,8 +227,14 @@ tests:
     seed: 1
     test_dir: .
     build: .tools/chip-cpu-scenario-obj
-    env: {MAKEFLAGS: '-j2', SOC_CPU_DMA_MODE: '1'}
-    timeout_s: 1800
+    # Same real CPU/iDMA/NoC RTL as chip-cpu-dma, but eight source-selected
+    # C actions plus independent passive AXI capture. Hosted CI observed
+    # 3.80ms of advancing real RTL in 1800s before the runner killed it,
+    # while a complete observed scenario requires about 4.66ms. Keep a
+    # finite 50-minute bound rather than weaken AXI completion or CPU phases.
+    # Passive checkpoints identify a genuine stall without changing buses.
+    env: {MAKEFLAGS: '-j2', SOC_CPU_DMA_MODE: '1', SOC_CPU_DMA_PROGRESS: '1'}
+    timeout_s: 3000
     pass: 'PASS scenario-cpu:'
     report:
       address_map: {config: config/soc.yaml, variant: architecture}
@@ -247,7 +253,7 @@ tests:
           address: '0x1000045c'
           actors: {'1': cpu0}
           steps: {'101': alloc_phys, '102': dma_roundtrip, '103': verify_memory}
-      axi: {scope: dut.u_noc, clock: clk, reset: rst_n, catalog: gen/supernoc/axi_monitors.json, actors: .tools/regression/chip-cpu-scenario/variant/manifest.json, max_events: 500000, required_complete: true}
+      axi: {scope: dut.u_noc, clock: clk, reset: rst_n, catalog: gen/supernoc/axi_monitors.json, actors: variant/manifest.json, max_events: 500000, required_complete: true}
   chip-dma-scenario:
     logical_test: dma-sram-ddr-roundtrip
     engine: cocotb-verilator
@@ -288,7 +294,7 @@ tests:
     timeout_s: 3000
     pass: 'PASS DDR-B full-chip'
     report:
-      address_map: {config: .tools/regression/chip-ddr4-real/ddr_noc/soc.yaml, variant: ddr_real, csr_map: .tools/regression/chip-ddr4-real/ddr-native-csr-map.json}
+      address_map: {config: ddr_noc/soc.yaml, variant: ddr_real, csr_map: ddr-native-csr-map.json}
       context: 'Real pinned LiteDRAM with behavioral DDR4 DFI/BankModel behind existing Memory0 crossbar and independent 16KiB Config NoC, real CPU/iDMA and measured AXI/DFI. No physical PHY.'
       flow:
         required_steps:
@@ -304,7 +310,7 @@ tests:
           address: '0x1000045c'
           actors: {'1': cpu0}
           steps: {'101': alloc_phys, '102': dma_roundtrip, '103': verify_memory}
-      axi: {scope: dut.u_noc, clock: clk, reset: rst_n, catalog: .tools/regression/chip-ddr4-real/ddr_noc/supernoc/axi_monitors.json, actors: .tools/regression/chip-ddr4-real/variant/manifest.json, max_events: 500000, required_complete: true}
+      axi: {scope: dut.u_noc, clock: clk, reset: rst_n, catalog: ddr_noc/supernoc/axi_monitors.json, actors: variant/manifest.json, max_events: 500000, required_complete: true}
       # The 72 read-only wrapper aliases source the same pinned LiteDRAM DFI
       # signals validated by the standalone probe; no physical DDR PHY.
       protocols:
@@ -362,7 +368,7 @@ tests:
     timeout_s: 1800
     pass: 'PASS fullchip:'
     report:
-      address_map: {config: config/soc.yaml, variant: cold_boot, csr_map: .tools/regression/chip-peakrdl-reset/csr/csr-map.json}
+      address_map: {config: config/soc.yaml, variant: cold_boot, csr_map: csr/csr-map.json}
       context: 'Real PeakRDL reset/ACK over CPU0 Config NoC, PicoRV32/SERV ROM cold boot; DDR/HBM remain behavioral AXI RAM, no PHY.'
       flow:
         required_steps:
@@ -426,7 +432,7 @@ tests:
           address: '0x1000045c'
           actors: {'1': cpu0}
           steps: {'201': eth_queue, '202': eth_rx, '203': eth_tx}
-      axi: {scope: dut.u_noc, clock: clk, reset: rst_n, catalog: gen/supernoc/axi_monitors.json, actors: .tools/regression/chip-ethernet-cpu/variant/manifest.json, max_events: 500000, required_complete: true}
+      axi: {scope: dut.u_noc, clock: clk, reset: rst_n, catalog: gen/supernoc/axi_monitors.json, actors: variant/manifest.json, max_events: 500000, required_complete: true}
       protocols:
         max_events: 1000
         sources:
@@ -454,7 +460,7 @@ tests:
     report:
       address_map: {config: config/soc.yaml, variant: architecture}
       context: 'Real GMII through actual Ethernet0 local/global Data NoC to SRAM and modeled DDR, with AXI CQ completions and Config NoC BFM queue CSR. Real PULP AXI mux; CPU0 C firmware and PCIe host remain separate gates.'
-      axi: {scope: dut.u_noc, clock: clk_i, reset: rst_ni, catalog: gen/supernoc/axi_monitors.json, actors: .tools/regression/chip-ethernet/variant/manifest.json, max_events: 500000, required_complete: true}
+      axi: {scope: dut.u_noc, clock: clk_i, reset: rst_ni, catalog: gen/supernoc/axi_monitors.json, actors: variant/manifest.json, max_events: 500000, required_complete: true}
       protocols:
         max_events: 1000
         sources:
@@ -494,7 +500,7 @@ tests:
           address: '0x1000045c'
           actors: {'1': cpu0}
           steps: {'101': alloc_phys, '104': pcie_ddr_exchange}
-      axi: {scope: dut.u_noc, clock: clk, reset: rst_n, catalog: gen/supernoc/axi_monitors.json, actors: .tools/regression/chip-pcie-host/variant/manifest.json, max_events: 500000, required_complete: true}
+      axi: {scope: dut.u_noc, clock: clk, reset: rst_n, catalog: gen/supernoc/axi_monitors.json, actors: variant/manifest.json, max_events: 500000, required_complete: true}
       protocols:
         sources:
           pcie0.rx_req: {protocol: pcie, clock_domain: soc_single_clock, role: target, implementation: verilog_pcie_pcieifframe, modeling: rtl_bridge_with_modeled_root_complex}
@@ -582,7 +588,7 @@ tests:
           address: '0x1000045c'
           actors: {'1': cpu0}
           steps: {'101': alloc_phys, '104': pcie_ddr_exchange}
-      axi: {scope: dut.u_noc, clock: clk, reset: rst_n, catalog: gen/supernoc/axi_monitors.json, actors: .tools/regression/chip-pcie-outbound/variant/manifest.json, max_events: 500000, required_complete: true}
+      axi: {scope: dut.u_noc, clock: clk, reset: rst_n, catalog: gen/supernoc/axi_monitors.json, actors: variant/manifest.json, max_events: 500000, required_complete: true}
       protocols:
         sources:
           pcie0.rx_req: {protocol: pcie, clock_domain: soc_single_clock, role: target, implementation: verilog_pcie_pcieifframe, modeling: rtl_bridge_with_modeled_root_complex}

@@ -26,6 +26,7 @@ import supernoc_gen
 import full_chip_gen
 import soc_ir
 import soc_ip_compose
+import pcie_link
 
 ROOT = Path(__file__).resolve().parents[1]
 START = "<!-- BEGIN GENERATED SOC -->"
@@ -230,6 +231,9 @@ def build(cfg_path: Path, out: Path, readme: Path) -> str:
     # avoiding a second, divergent project/variant naming source.
     selected_ir = verify_generated_source_graph(cfg, out)
     emit_default_review_variant(selected_ir, out)
+    # Single-source, tracked experiment selection. Never imply a trained link
+    # merely because the root complex/model was selected or sources fetched.
+    pcie_link.emit(ROOT, out / "pcie_link")
     dump(out / "verification" / "plan.json", verification_plan(cfg, meta))
     dump(out / "verification" / "routes.json", route_matrix(meta))
     (out / "README.md").write_text(
@@ -281,6 +285,28 @@ def execute(cfg: Path, out: Path, readme: Path, check: bool = False) -> int:
         staging = Path(temporary) / "gen"
         staging.mkdir()
         readme_result = build(cfg, staging, readme)
+        # Named heavy combined hardware is emitted by the same selected
+        # regress.py/FlooGen/C RTL authority, but requires the optional
+        # pinned DDR/PCIe toolchains. Ordinary default generation preserves
+        # ONLY the specifically owned, fully hash-verified selected tree.
+        # Unrecognized files or tampering fail; never silently drop work or
+        # accept an arbitrary stale generated subdirectory.
+        selected_project = yaml.safe_load(cfg.read_text())["name"]
+        named = Path("projects") / selected_project / "variants" / "ethernet-ddr-pcie"
+        existing = out / named
+        if existing.exists() or existing.is_symlink():
+            from generate_combined_variant import (
+                CombinedGenerationError, verify_published_tree)
+            try:
+                verify_published_tree(existing, cfg)
+            except CombinedGenerationError as exc:
+                raise GenerationError("existing combined generated RTL failed integrity: " +
+                                      str(exc)) from exc
+            replacement = staging / named
+            if replacement.exists():
+                raise GenerationError("default generator unexpectedly owns selected combined variant")
+            replacement.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(existing, replacement, symlinks=False)
         if check:
             differences_found = differences(staging, out, readme_result, readme)
             if differences_found:

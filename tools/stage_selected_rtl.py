@@ -56,7 +56,7 @@ def _path_in(root: Path, raw: str) -> Path:
 
 
 def stage(root: Path, profile: str, definition: dict,
-          out_root: Path, *, replace: bool = False) -> dict:
+          out_root: Path, *, replace: bool = False, directory: Path | None = None) -> dict:
     """Stage a byte-exact copy under .tools, never under generator-owned gen/.
 
     A source digest plus selected source inventory identify the build, not the
@@ -66,7 +66,10 @@ def stage(root: Path, profile: str, definition: dict,
     root = root.resolve()
     if not PROFILE.fullmatch(profile) or definition.get("top") not in TOPS:
         raise PromotionError("requires a selected full-chip test profile")
-    source_manifest = verify_selected_archive(root, profile, definition)
+    if directory is None:
+        source_manifest = verify_selected_archive(root, profile, definition)
+    else:
+        source_manifest = verify_selected_archive(root, profile, definition, directory=directory)
     source_root = root / source_manifest["archive"]
     selected = source_manifest.get("selected_soc_top")
     if (not isinstance(selected, str)
@@ -106,9 +109,11 @@ def stage(root: Path, profile: str, definition: dict,
         # Keep exact original selected paths under snapshot/ to make source
         # diffs unambiguous; don't flatten two similarly named generated RTL.
         files["snapshot/" + source] = (source, raw)
-    filelist = (root / ".tools/regression" / profile / "sources.f").read_bytes()
+    # verify_selected_archive already reconciled this copy with the actual
+    # runner filelist; derive its owning directory from the verified archive.
+    original_filelist = source_root.parent.parent / "sources.f"
     files["compiler/sources.f"] = (
-        ".tools/regression/" + profile + "/sources.f", filelist)
+        original_filelist.relative_to(root).as_posix(), original_filelist.read_bytes())
     missing = [p for p in ("snapshot/" + selected, "compiler/sources.f")
                if p not in files]
     if missing:
@@ -206,11 +211,20 @@ def main() -> int:
     cli.add_argument("--profile", required=True)
     cli.add_argument("--out", type=Path, default=ROOT / ".tools/rtl-review-staging")
     cli.add_argument("--replace", action="store_true")
+    cli.add_argument("--files-workspace", type=Path)
     args = cli.parse_args()
     root = args.root.resolve()
     data = yaml.safe_load((root / "config/regression.yaml").read_text())
     test = data["tests"][args.profile]
-    review = stage(root, args.profile, test, args.out, replace=args.replace)
+    from combined_source_projection import PROFILE as COMBINED, verified_files_archive
+    directory = None
+    if args.profile == COMBINED:
+        if args.files_workspace is None:
+            cli.error("combined review requires --files-workspace from the FILES output")
+        directory, _ = verified_files_archive(root, args.files_workspace, test)
+    elif args.files_workspace is not None:
+        cli.error("--files-workspace is only supported for the combined profile")
+    review = stage(root, args.profile, test, args.out, replace=args.replace, directory=directory)
     folder = args.out.resolve() / review["project"] / review["hardware_variant"]
     verify_stage(folder)
     print(json.dumps({"stage": str(folder), "top": review["selected_top"],

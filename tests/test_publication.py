@@ -3,11 +3,13 @@ import hashlib
 from html.parser import HTMLParser
 import io
 import json
+import shutil
 from pathlib import Path
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 from urllib.parse import unquote, urlsplit
 import zipfile
 
@@ -50,12 +52,75 @@ class Links(HTMLParser):
 
 
 class PublicationTests(unittest.TestCase):
+    def test_connected_checker_requires_final_dedicated_job_and_exact_attempt(self):
+        from copy import deepcopy
+        c=site.connected
+        run=dict(id=123,run_attempt=2,head_sha=SHA,status='completed',conclusion='success')
+        good=dict(id=7,name=c.JOB,run_id=123,run_attempt=2,head_sha=SHA,
+                  status='completed',conclusion='success',
+                  steps=[dict(name=name,status='completed',conclusion='success') for name in c.STEPS])
+        self.assertEqual(c.require_job(run,[good]),7)
+        for bad in (dict(good,conclusion='failure'),dict(good,run_attempt=1)):
+            with self.assertRaises(ValueError):
+                c.require_job(run,[bad])
+        bad=deepcopy(good)
+        bad['steps'][1]['conclusion']='failure'
+        with self.assertRaises(ValueError):
+            c.require_job(run,[bad])
+        base='verilator/pcie-connected-memory-default/host-to-sram-roundtrip/'
+        self.assertTrue(c.matches_run(base+'ci-123-a2-e6075aea7be1',run))
+        self.assertFalse(c.matches_run(base+'ci-123-a1-e6075aea7be1',run))
+
+    def test_connected_entry_is_filtered_out_of_every_chip_project(self):
+        c=site.connected
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            folder=root/'run'; out=root/'site'
+            artifact=folder/'connected-artifact-42'
+            run=dict(id=123,run_attempt=1,head_sha=SHA,conclusion='success',
+                     html_url='https://github.com/example/project/actions/runs/123',
+                     label='Isolated checker',created_at='2026-11-04T00:00:00Z')
+            canonical='verilator/pcie-connected-memory-default/host-to-sram-roundtrip/ci-123-a1-e6075aea7be1'
+            source=artifact/canonical
+            source.mkdir(parents=True)
+            for file in c.FILES:
+                (source/file).write_text(file)
+            record=dict(canonical_id=canonical,tested_sha=SHA,archive_digest='sha256:'+'a'*64,
+                        job_id=7,artifact_id=42,sources=281,expires_at='2099-01-01T00:00:00+00:00',
+                        files={f:c.digest((source/f).read_bytes()) for f in c.FILES})
+            site.dump(artifact/'verified-connected.json',record)
+            entries,notes=[],[]
+            site.append_connected_entries(folder,run,out,entries,notes,'example/project',SHA)
+            self.assertEqual(len(entries),1)
+            self.assertFalse(notes)
+            entry=entries[0]
+            self.assertIsNone(entry['passed'])
+            self.assertEqual(entry['protocols'],[])
+            self.assertFalse(entry['axi'])
+            self.assertEqual(site.project_entries(entries,'chip_a','chip_a'),[])
+            self.assertEqual(site.project_entries(entries,'chip_b','chip_a'),[])
+            self.assertIn('Not a full-chip regression',(out/entry['path']).read_text())
+            for file in c.FILES:
+                self.assertEqual((out/entry['path']).with_name(file).read_bytes(),(source/file).read_bytes())
+            (source/'sources.f').write_text('tampered')
+            site.append_connected_entries(folder,run,root/'other',entries,notes,'example/project',SHA)
+            self.assertEqual(len(entries),1)
+            self.assertIn('bytes no longer match',notes[-1])
+
     def test_ci_producer_discovery_includes_new_protocol_workflows(self):
         workflows=site.discover_test_workflows(ROOT)
         self.assertIn("ethernet-mvp.yml",workflows)
         self.assertIn("ethernet-standalone.yml",workflows)
         self.assertIn("pcie0-integrated.yml",workflows)
+        self.assertIn("pcie-digital-link.yml",workflows)
+        self.assertTrue(any("pcie-cross-provider-" in a
+                            for a in workflows["pcie-digital-link.yml"]["artifacts"]))
         self.assertIn("full-chip.yml",workflows)
+        self.assertIn("dma.yml", workflows)
+        self.assertTrue(any(a.startswith("dma-canonical-verilator-")
+                            for a in workflows["dma.yml"]["artifacts"]))
+        self.assertNotIn(".tools/regression/dma-rtl/",
+                         (ROOT/".github/workflows/dma.yml").read_text())
         self.assertNotIn("pages.yml",workflows)
         self.assertNotIn("publish-xezim.yml",workflows)
         self.assertTrue(any("ethernet-chip-data-config" in a for a in workflows["ethernet-mvp.yml"]["artifacts"]))
@@ -73,6 +138,190 @@ class PublicationTests(unittest.TestCase):
             result=site.discover_test_workflows(Path(temp))
             self.assertIn("new-ip.yml",result)
             self.assertEqual(result["new-ip.yml"]["label"],"New protocol")
+
+    def test_canonical_only_workflow_is_discovered_for_existing_pages_consumer(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)/".github/workflows"
+            directory.mkdir(parents=True)
+            (directory/"standalone-axi.yml").write_text(
+                "name: Canonical-only Cocotb\njobs:\n  test:\n    steps:\n"
+                "      - uses: actions/upload-artifact@v4\n"
+                "        with:\n"
+                "          name: original-verilator-${{ github.run_id }}\n"
+                "          path: .tools/runs/verilator/\n")
+            result = site.discover_test_workflows(Path(temp))
+            self.assertEqual(result["standalone-axi.yml"]["artifacts"],
+                             ["original-verilator-${{ github.run_id }}"])
+            self.assertNotIn("legacy", str(result))
+
+    def test_supernoc_migration_preserves_ci_archive_discovery(self):
+        workflows = site.discover_test_workflows(ROOT)
+        self.assertIn("supernoc-real-axi-traffic",
+                      workflows["floonoc-elab.yml"]["artifacts"])
+        self.assertTrue(any(a.startswith("supernoc-axi-run-reports-")
+                            for a in workflows["floonoc-elab.yml"]["artifacts"]))
+        self.assertTrue(any(a.startswith("fabric-latency-supernoc-")
+                            for a in workflows["dv-fabric-latency.yml"]["artifacts"]))
+        self.assertNotIn(".tools/regression/supernoc",
+                         (ROOT/".github/workflows/floonoc-elab.yml").read_text())
+        self.assertNotIn(".tools/regression/supernoc",
+                         (ROOT/".github/workflows/dv-fabric-latency.yml").read_text())
+
+    def test_any_future_protocol_capture_artifact_is_discovered(self):
+        # No protocol or controller-name registration is needed.
+        with tempfile.TemporaryDirectory() as temp:
+            directory=Path(temp)/".github/workflows"
+            directory.mkdir(parents=True)
+            (directory/"new-ip.yml").write_text(
+                "name: New abstract monitor\njobs:\n  smoke:\n    steps:\n"
+                "      - run: python3 -m unittest tests.test_protocol_report\n"
+                "      - uses: actions/upload-artifact@v4\n"
+                "        with:\n"
+                "          name: monitor-" + "$" + "{{ github.run_id }}\n"
+                "          path: .tools/device/observations/protocol-transactions.json\n")
+            discovery=site.discover_test_workflows(Path(temp))
+            self.assertEqual(discovery["new-ip.yml"]["artifacts"],
+                             ["monitor-"+"$"+"{{ github.run_id }}"])
+
+    def test_capture_only_publisher_accepts_any_protocol_never_forges_pass(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            evidence=root/"evidence"
+            fixture(evidence)
+            for i,proto in enumerate(("pcie","dfi","ethernet"),101):
+                data={
+                    "schema_version":1,"capture_complete":True,"issues":[],
+                    "run":{"commit":SHA,"dirty":False,"workflow_run_id":"123",
+                           "workflow_attempt":"1","target":f"{proto}-real-link",
+                           "engine":"cocotb-verilator"},
+                    "sources":[{"id":f"device.{proto}","protocol":proto,
+                                "clock_domain":"device","role":"link",
+                                "implementation":"source_observed_testbench"}],
+                    "records":[{"kind":"event","source":f"device.{proto}",
+                                "protocol":proto,"operation":"pin_transition",
+                                "start_ps":150,"end_ps":150,"status":"observed",
+                                "id":None,"fields":{"register_index":5}}],
+                }
+                # Use a real Actions-style ZIP: selective extraction must
+                # preserve versioned captures despite ignoring simulator builds.
+                archive=io.BytesIO()
+                with zipfile.ZipFile(archive,"w") as z:
+                    z.writestr(f".tools/device/{proto}/protocol-transactions.json",
+                               json.dumps(data))
+                    z.writestr("obj_dir/huge-object.o","compiler output excluded")
+                target=evidence/"123-1"/f"artifact-{i}"
+                site.extract_archive(archive.getvalue(),target,CONFIG,
+                                     evidence_only=True)
+                self.assertFalse((target/"obj_dir/huge-object.o").exists())
+            output=root/"site";output.mkdir()
+            _,entries,notes=site.evidence_index(
+                evidence,output,"r987r/xezim-hello-world")
+            self.assertFalse(notes,notes)
+            captures=[e for e in entries if e.get("evidence_only")]
+            self.assertEqual(len(captures),3)
+            self.assertEqual({e["protocols"][0] for e in captures},
+                             {"pcie","dfi","ethernet"})
+            self.assertTrue(all(e["passed"] is None and
+                                e["evidence_scope"]=="isolated_observation_only"
+                                for e in captures))
+            for e in captures:
+                self.assertNotIn("/.tools/",e["path"])
+                self.assertRegex(e["path"],r"^runs/capture-only/123-1/artifact-[0-9]+/[a-z0-9-]+/report[.]html$")
+                published=output/Path(e["path"]).parent
+                self.assertTrue((published/"protocols.html").is_file())
+                self.assertFalse((published/"result.json").exists())
+                self.assertIn("NOT A FULL-CHIP REGRESSION PASS",
+                              (published/"report.html").read_text())
+                self.assertIn("pin_transition",
+                              (published/"protocols.html").read_text())
+                self.assertEqual(e["protocol_links"]["sources"][0]["count"],1)
+            ui=(ROOT/"tools/templates/site_runs.html").read_text()
+            self.assertIn('e.evidence_only?"OBSERVED"',ui)
+            self.assertIn('e.evidence_only||(outcome==="pass")',ui)
+
+    def test_canonical_capture_uses_original_identity_and_no_regression_pass(self):
+        from test_identity import selected, relative_path
+
+        for fault in (None, "filelist", "identity", "dirty", "foreign-source"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temp:
+                root=Path(temp)
+                evidence=root/"evidence"
+                fixture(evidence)
+                original=b"src/original_openpcie.sv\n"
+                target="pcie-link-isolated"
+                plan={"engine":"verilator","target":target,"sources":"pcie-link",
+                      "logical_test":"link-training","top":"test",
+                      "source_revision":SHA,"evidence_scope":"isolated_observation_only"}
+                identity=selected(target,plan,root=ROOT,filelist_bytes=original,
+                                  run_id="ci-123-a1-123456789abc")
+                path=relative_path(identity)
+                report={"schema_version":1,"capture_complete":True,"issues":[],
+                        "run":{"commit":SHA,"dirty":fault=="dirty","workflow_run_id":"123",
+                               "workflow_attempt":"1","target":target,"engine":"verilator"},
+                        "sources":[{"id":"pcie.ltssm","protocol":"pcie","clock_domain":"pipe"}],
+                        "records":[{"kind":"event","source":"pcie.ltssm","protocol":"pcie",
+                                    "operation":"transition","start_ps":7,"end_ps":7,
+                                    "status":"observed","id":None,"fields":{}}]}
+                plan.update(identity=identity)
+                if fault=="foreign-source":
+                    plan["source_revision"]="b"*40
+                archive=io.BytesIO()
+                with zipfile.ZipFile(archive,"w") as z:
+                    z.writestr(str(path/"plan.json"),json.dumps(plan))
+                    z.writestr(str(path/"sources.f"),b"tampered" if fault=="filelist" else original)
+                    z.writestr(str(path/"protocol-transactions.json"),json.dumps(report))
+                    if fault!="identity":
+                        z.writestr(str(path/"identity.json"),json.dumps(identity))
+                site.extract_archive(archive.getvalue(),evidence/"123-1"/"artifact-101",
+                                     CONFIG,evidence_only=True)
+                output=root/"site"
+                output.mkdir()
+                _,entries,notes=site.evidence_index(evidence,output,"r987r/xezim-hello-world")
+                captures=[e for e in entries if e.get("evidence_only")]
+                if fault:
+                    self.assertFalse(captures)
+                    self.assertTrue(notes)
+                    continue
+                self.assertFalse(notes,notes)
+                [capture]=captures
+                self.assertEqual(capture["canonical_id"],path.as_posix())
+                self.assertEqual(capture["path"],f"runs/{path}/report.html")
+                self.assertIsNone(capture["passed"])
+                directory=output/"runs"/path
+                self.assertFalse((directory/"result.json").exists())
+                self.assertEqual((directory/"sources.f").read_bytes(),original)
+                self.assertEqual((directory/"protocol-transactions.json").read_text(),
+                                 json.dumps(report))
+
+    def test_capture_only_quarantines_unqualified_and_missing_monitor_evidence(self):
+        for label in ("dirty","wrong_sha","wrong_attempt","invalid_source",
+                      "incomplete","no_observations"):
+            with self.subTest(label=label),tempfile.TemporaryDirectory() as temp:
+                root=Path(temp)
+                fixture(root/"evidence")
+                folder=root/"evidence"/"123-1"/"artifact-101"/"observations"
+                folder.mkdir(parents=True)
+                data={"schema_version":1,"capture_complete":True,"issues":[],
+                      "run":{"target":"future-dfi","commit":SHA,"dirty":False,
+                             "workflow_run_id":"123","workflow_attempt":"1"},
+                      "sources":[{"id":"ddr.dfi","protocol":"dfi"}],
+                      "records":[{"kind":"event","source":"ddr.dfi","protocol":"dfi",
+                                  "operation":"mr_write","status":"observed",
+                                  "start_ps":500,"end_ps":500,"id":None,
+                                  "fields":{"mr_index":1}}]}
+                if label=="dirty":data["run"]["dirty"]=True
+                if label=="wrong_sha":data["run"]["commit"]="b"*40
+                if label=="wrong_attempt":data["run"]["workflow_attempt"]="2"
+                if label=="invalid_source":data["records"][0]["source"]="unknown"
+                if label=="incomplete":data["capture_complete"]=False
+                if label=="no_observations":data["records"]=[]
+                site.dump(folder/"protocol-transactions.json",data)
+                output=root/"site";output.mkdir()
+                _,entries,notes=site.evidence_index(
+                    root/"evidence",output,"r987r/xezim-hello-world")
+                self.assertFalse(any(e.get("evidence_only") for e in entries))
+                self.assertTrue(any("omitted unverified standalone" in note
+                                    for note in notes))
 
     def test_standalone_test_without_artifact_is_visible_as_workflow_only(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -107,6 +356,27 @@ class PublicationTests(unittest.TestCase):
         self.assertTrue(all("/actions/workflows/" in u for u in calls))
         self.assertTrue(all("/actions/runs?" not in u for u in calls))
 
+    def test_workflow_history_deduplicates_pagination_without_consuming_a_history_slot(self):
+        from unittest.mock import Mock
+        name="full-chip.yml"
+        run={"id":123,"run_attempt":1,"path":".github/workflows/"+name,
+             "head_branch":"main","head_sha":SHA,"event":"workflow_dispatch"}
+        duplicate=dict(run,updated_at="2026-11-22T22:22:22Z")
+        next_run=dict(run,id=124)
+        ignored=[dict(run,head_branch="unmerged",event="pull_request")]*99
+        client=Mock(repository="r987r/xezim-hello-world",request=Mock(
+            side_effect=[{"workflow_runs":[run,*ignored]},
+                         {"workflow_runs":[duplicate,next_run]}]))
+        selected,notes=site.select_workflow_runs(client,{name:{}},{},2)
+        self.assertEqual(selected[name],[run,next_run])
+        self.assertFalse(notes)
+        self.assertEqual(client.request.call_count,2)
+
+        # Different attempts from successive pages cannot share a snapshot.
+        client.request=Mock(return_value={"workflow_runs":[run,dict(run,run_attempt=2)]})
+        with self.assertRaisesRegex(ValueError,'conflicting duplicate Actions run identity'):
+            site.select_workflow_runs(client,{name:{}},{},2)
+
     def test_unmerged_pr_excluded_and_main_accepted_in_workflow_history(self):
         from unittest.mock import Mock
         fixture_runs=[{"id": 10, "path": ".github/workflows/ethernet-mvp.yml",
@@ -134,6 +404,18 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(selected["new-protocol.yml"],[])
         self.assertEqual(client.request.call_count,2)
         self.assertIn("truncated",notes[0])
+    def test_combined_source_review_fails_closed_on_tampered_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'config').mkdir()
+            shutil.copyfile(ROOT / 'config/soc.yaml', root / 'config/soc.yaml')
+            self.assertEqual(site.combined_source_review(root, root), '')
+            relative = Path('gen/projects/xezim_soc_dv/variants/ethernet-ddr-pcie')
+            shutil.copytree(ROOT / relative, root / relative)
+            (root / relative / 'rtl/soc_top.sv').write_text('module foreign; endmodule\n')
+            with self.assertRaisesRegex(ValueError, 'generated file digest changed'):
+                site.combined_source_review(root, root)
+
     def test_protocol_link_index_tracks_arbitrary_vip_source_fields(self):
         report={'capture_complete':True,
                 'sources':[
@@ -192,6 +474,12 @@ class PublicationTests(unittest.TestCase):
                 yaml.safe_load((ROOT/'config/regression.yaml').read_text())['tests']))
             self.assertIn('dma-rtl',dataset['tests'])
             self.assertIn('chip-dma',dataset['tests'])
+            self.assertEqual(set(dataset['test_names']),set(dataset['tests']))
+            self.assertEqual(dataset['test_names']['chip-boot'],
+                             'verilator/soc-default/multicore-cold-boot')
+            self.assertEqual(dataset['test_names']['chip-ddr4-real'],
+                             'verilator/soc-ddr-cpu-dma/dma-controller-readback')
+            self.assertFalse(dataset['entries'],'a configured identity is not a run')
             self.assertTrue((output/'fabric.html').is_file())
             self.assertTrue((output/'address-map.html').is_file())
             addr=json.loads((output/'data/soc-address-map.json').read_text())
@@ -204,10 +492,19 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(len(region['compute1.dma']['source_registers']),4)
             self.assertGreaterEqual(len(region['ethernet0.ctrl']['source_registers']),25)
             self.assertEqual(region['ethernet0.ctrl']['registers'],[])
-            self.assertEqual(region['pcie0.ctrl']['source_registers'],[])
+            pcie=region['pcie0.ctrl']
+            self.assertEqual(pcie['registers'],[])
+            self.assertEqual(len(pcie['source_registers']),22)
+            pcie_regs={r['name']:r for r in pcie['source_registers']}
+            self.assertEqual(pcie_regs['wr_command']['access'],'w')
+            self.assertEqual(pcie_regs['rd_command']['access'],'w')
+            self.assertEqual(pcie_regs['bar0_aperture']['address'],'0x40041000')
+            self.assertEqual(pcie_regs['host_bar0']['fields'][0]['access'],'r')
             coverage=json.loads((output/'data/csr-source-coverage.json').read_text())
             self.assertFalse(coverage['unacknowledged'])
-            self.assertIn('pcie0.ctrl',{g['instance'] for g in coverage['gaps']})
+            self.assertNotIn('pcie0.ctrl',{g['instance'] for g in coverage['gaps']})
+            self.assertEqual(next(r for r in coverage['instances']
+                if r['instance']=='pcie0.ctrl')['source_only_registers'],22)
             self.assertEqual(addr['config_sha256'],
                 hashlib.sha256((ROOT/'config/soc.yaml').read_bytes()).hexdigest())
             self.assertEqual(next(r for r in addr['regions']
@@ -217,14 +514,15 @@ class PublicationTests(unittest.TestCase):
             self.assertIn('id="address-map-data"',map_html)
             self.assertIn('id="ddr-csr-variants-data"',map_html)
             self.assertIn('id="am-variant"',map_html)
+            self.assertIn('href="data/csr-source-coverage.json"',map_html)
             self.assertEqual(json.loads((output/'data/ddr-csr-verified-runs.json').read_text()),[])
             self.assertNotIn('__DDR_CSR_VARIANTS__',map_html)
-            self.assertIn('register definitions are not RTL test coverage',map_html)
+            self.assertIn('configured decode windows and register definitions, not test results',map_html)
             self.assertNotIn('__ADDRESS_MAP_DATA__',map_html)
-            overview=(output/'index.html').read_text()
+            overview=(output/'soc-overview.html').read_text()
             self.assertIn('Targets with recorded evidence',overview)
-            self.assertIn('Latest archived PASS targets',overview)
-            self.assertIn('Latest target results at exact site SHA',overview)
+            self.assertIn('Retained PASS targets',overview)
+            self.assertIn('Latest results on published SHA',overview)
             self.assertNotIn('Passing recorded test reports',overview)
             test_runs=(output/'runs.html').read_text()
             self.assertIn('Exact tested/site SHA',test_runs)
@@ -232,10 +530,10 @@ class PublicationTests(unittest.TestCase):
             self.assertIn('Fabric inputs equivalent only',test_runs)
             self.assertIn('Historical tested SHA',test_runs)
             self.assertIn('recorded flow steps',test_runs)
-            self.assertNotIn('through eight connected FlooNoC meshes',(output/'index.html').read_text())
+            self.assertNotIn('through eight connected FlooNoC meshes',(output/'soc-overview.html').read_text())
             self.assertIn('peripheral-attachment-status',(output/'topology.html').read_text())
             self.assertIn('Unmeasured',(output/'fabric.html').read_text())
-            self.assertIn('href="address-map.html"',(output/'index.html').read_text())
+            self.assertIn('href="address-map.html"',(output/'soc-overview.html').read_text())
             self.assertIn('href="address-map.html"',(output/'reference.html').read_text())
             self.assertTrue((output/'data/fabric.json').is_file())
             expected_networks=json.loads((ROOT/'gen/noc/floonoc/manifest.json').read_text())['networks']
@@ -245,6 +543,20 @@ class PublicationTests(unittest.TestCase):
             self.assertIn('id="arch-embedded-protocol-links"',(output/'explorer.html').read_text())
             self.assertIn('id="ex-embedded-rtl-bindings"',(output/'explorer.html').read_text())
             self.assertNotIn('__RTL_INSTANCE_BINDINGS__',(output/'explorer.html').read_text())
+            explorer = (output/'explorer.html').read_text()
+            self.assertNotIn('__COMBINED_SOURCE_REVIEW__', explorer)
+            self.assertIn('id="arch-combined-source"', explorer)
+            self.assertIn('does not show elaborated connections or observed traffic', explorer)
+            prefix = 'gen/projects/xezim_soc_dv/variants/'
+            for rel in ('default/rtl/soc_top.sv', 'ethernet-ddr-pcie/rtl/soc_top.sv',
+                        'ethernet-ddr-pcie/manifest.json', 'ethernet-ddr-pcie/compiler/sources.f'):
+                self.assertIn(f'href="{prefix}{rel}"', explorer)
+                self.assertEqual((output/(prefix+rel)).read_bytes(), (ROOT/(prefix+rel)).read_bytes())
+            diff = (output/'data/default-vs-combined-top.diff').read_text()
+            self.assertIn('not an elaborated or semantic diff', diff)
+            self.assertIn('--- '+prefix+'default/rtl/soc_top.sv', diff)
+            self.assertIn('+++ '+prefix+'ethernet-ddr-pcie/rtl/soc_top.sv', diff)
+            self.assertIn('href="data/default-vs-combined-top.diff"', explorer)
             bindings=json.loads((output/'data/rtl-instance-bindings.json').read_text())
             self.assertIn('compute0.cpu', bindings)
             self.assertIn(bindings['compute0.cpu']['status'],
@@ -278,8 +590,10 @@ class PublicationTests(unittest.TestCase):
             self.assertIn('Open router path and CI evidence',html)
             self.assertIn('fabric-detail-table',html)
             self.assertIn("dataset.label='Request cycles'",html)
-            self.assertIn('Target read',html)
-            self.assertIn('Target write',html)
+            self.assertIn('AXI target read',html)
+            self.assertIn('AXI target write',html)
+            self.assertIn('not a DDR4 DRAM device',html)
+            self.assertIn('PCIe host and Ethernet rows',html)
             self.assertNotIn('id="fabric-matrix"',html)
             self.assertNotIn('renderMatrix()',html)
             self.assertFalse(dataset['entries'])
@@ -311,6 +625,99 @@ class PublicationTests(unittest.TestCase):
             self.assertIn('href="../../../index.html"',report.read_text())
             self.assertIn('results.xml',entries[0]['assets'])
             self.assertEqual((report.parent/'simulation.log').read_text(),'actual simulator transcript')
+
+    def test_run_compiler_manifest_is_extracted_bound_to_attempt_and_linked(self):
+        from runtime_contract import digest
+        from run_workspace import reserve_run
+        from selected_rtl_provenance import archive_selected_filelist
+        from test_identity import relative_path, selected
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            original=fixture(root/'evidence')
+            repo=root/'writer'
+            repo.mkdir()
+            top=repo/'gen/chip/soc_top.sv'
+            top.parent.mkdir(parents=True)
+            top.write_text('module soc_top; endmodule\n')
+            raw=(str(top)+'\n').encode()
+            profile='chip-boot'
+            definition={'engine':'cocotb-verilator','sources':'noc',
+                        'top':'full_chip_tb','logical_test':'multicore-cold-boot'}
+            identity=selected(profile,definition,filelist_bytes=raw,
+                              run_id='ci-123-a1-012345abcdef')
+            run_dir=reserve_run(repo/'.tools/runs',identity)
+            filelist=run_dir/'sources.f'
+            filelist.write_bytes(raw)
+            plan={**definition,'target':profile,'source_target':'noc','sources':[str(top)],
+                  'includes':[],'defines':[],'identity':identity}
+            site.dump(run_dir/'plan.json',plan)
+            manifest=archive_selected_filelist(repo,profile,definition,plan,filelist,directory=run_dir)
+            plan['selected_source_manifest']={
+                'path':(run_dir/site.SELECTED_RTL_MANIFEST).relative_to(repo).as_posix(),
+                'compiler_input_sha256':manifest['compiler_input_sha256']}
+            site.dump(run_dir/'plan.json',plan)
+            site.dump(run_dir/'result.json',{
+                'target':profile,'passed':False,'stage':'run',
+                'identity_sha256':identity['identity_sha256'],
+                'canonical_id':relative_path(identity).as_posix()})
+            for path in original.iterdir():
+                path.unlink()
+            original.rmdir()
+            archive=io.BytesIO()
+            with zipfile.ZipFile(archive,'w') as zip_file:
+                for name in ('plan.json','result.json','identity.json','sources.f',
+                             site.SELECTED_RTL_MANIFEST):
+                    value=run_dir/name
+                    zip_file.write(value,value.relative_to(repo))
+                zip_file.writestr('unselected.sv','not web evidence')
+            site.extract_archive(archive.getvalue(),original.parent,CONFIG,evidence_only=True)
+            (original.parent/'.complete').write_text('verified\n')
+            extracted=original.parent/run_dir.relative_to(repo)
+            self.assertTrue((extracted/site.SELECTED_RTL_MANIFEST).is_file())
+            self.assertFalse((original.parent/'unselected.sv').exists())
+            for case in ('original','missing','tampered','foreign','rehash','unbound'):
+                with self.subTest(case=case):
+                    path=extracted/site.SELECTED_RTL_MANIFEST
+                    candidate=dict(manifest)
+                    supplied=dict(plan)
+                    if case=='missing':
+                        path.unlink()
+                    else:
+                        if case=='tampered':
+                            candidate['source_count']=99
+                        if case=='foreign':
+                            candidate['identity_sha256']='b'*64
+                        if case=='rehash':
+                            candidate['source_sha256']={'gen/chip/soc_top.sv':'b'*64}
+                        if case in ('foreign','rehash'):
+                            candidate['manifest_sha256']=digest({k:v for k,v in
+                                candidate.items() if k!='manifest_sha256'})
+                        path.write_bytes((run_dir/site.SELECTED_RTL_MANIFEST).read_bytes())
+                        if case in ('tampered','foreign','rehash'):
+                            site.dump(path,candidate)
+                    if case=='unbound':
+                        supplied.pop('selected_source_manifest')
+                    site.dump(extracted/'plan.json',supplied)
+                    output=root/case
+                    _,entries,notes=site.evidence_index(root/'evidence',output,
+                                                       'r987r/xezim-hello-world')
+                    e=entries[0]
+                    report=output/e['path']
+                    self.assertFalse(e['passed'])
+                    if case=='original':
+                        self.assertEqual(e['compiler_inputs']['compiler_input_sha256'],
+                                         manifest['compiler_input_sha256'])
+                        self.assertIn('Archived compiler input manifest',report.read_text())
+                        self.assertIn('/actions/runs/123/artifacts/100',report.read_text())
+                        self.assertEqual((report.parent/site.SELECTED_RTL_MANIFEST).read_bytes(),
+                                         (run_dir/site.SELECTED_RTL_MANIFEST).read_bytes())
+                    else:
+                        self.assertIsNone(e['compiler_inputs'])
+                        self.assertNotIn('Archived compiler input manifest',report.read_text())
+                        self.assertNotIn('/actions/runs/123/artifacts/100',report.read_text())
+                        self.assertFalse((report.parent/site.SELECTED_RTL_MANIFEST).exists())
+                        self.assertEqual(bool(notes),case!='missing')
 
     def test_archived_canonical_identity_uses_primary_current_run_path(self):
         from test_identity import selected, relative_path
@@ -353,6 +760,43 @@ class PublicationTests(unittest.TestCase):
             site.dump(target/'identity.json',identity)
             with self.assertRaisesRegex(ValueError,'digest mismatch'):
                 site.evidence_index(root/'evidence',output,'r987r/xezim-hello-world')
+
+    def test_canonical_structural_compile_is_not_reported_as_simulation(self):
+        from test_identity import relative_path, selected
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old = fixture(root/'evidence')
+            name = 'noc-xezim'
+            plan = {'engine': 'xezim-compile', 'sources': 'noc',
+                    'logical_test': 'noc-rtl-compile'}
+            identity = selected(name, plan, filelist=old/'sources.f',
+                                run_id='ci-123-a1-012345abcdef')
+            run_dir = old.parent/relative_path(identity)
+            run_dir.parent.mkdir(parents=True)
+            old.rename(run_dir)
+            site.dump(run_dir/'identity.json', identity)
+            site.dump(run_dir/'plan.json', {**plan, 'identity': identity})
+            site.dump(run_dir/'result.json', {
+                'target': name, 'passed': True, 'stage': 'all',
+                'identity_sha256': identity['identity_sha256'],
+                'canonical_id': relative_path(identity).as_posix()})
+            out = root/'site'
+            out.mkdir()
+            _, entries, _ = site.evidence_index(
+                root/'evidence', out, 'r987r/xezim-hello-world')
+            entry, = entries
+            self.assertEqual(entry['acceptance_scope'], 'compile_only')
+            self.assertFalse(entry['axi'])
+            self.assertEqual(entry['protocols'], [])
+            html = (out/entry['path']).read_text()
+            self.assertIn('Compile/lint only PASS', html)
+            self.assertIn(relative_path(identity).as_posix(), html)
+            self.assertNotIn('Regression PASS', html)
+            self.assertNotIn('xezim-compile', html)
+            self.assertNotIn('engine', entry)
+            self.assertEqual(entry['simulator'], 'xezim')
+            self.assertEqual((out/entry['path']).with_name('plan.json').read_bytes(),
+                             (run_dir/'plan.json').read_bytes())
 
     def test_ci_attempt_identity_cannot_be_published_under_other_run(self):
         from test_identity import selected,relative_path
@@ -485,13 +929,58 @@ class PublicationTests(unittest.TestCase):
             page=output/entries[0]['path']
             self.assertIn('All captured protocol traffic',page.read_text())
             self.assertIn('id="all-protocol-traffic"',page.read_text())
-            self.assertIn('src="protocols.html"',page.read_text())
+            self.assertIn('src="protocols.html?embed=1"',page.read_text())
             self.assertIn('href="protocol-transactions.json"',page.read_text())
             generated=(page.parent/'protocols.html').read_text()
             self.assertIn('Protocol Run Explorer',generated)
             self.assertNotIn('<img src=x onerror=alert(1)>',generated)
             self.assertNotIn('<script>alert("injected")</script>',generated)
             self.assertIn('\\u003cimg',generated)
+
+    def test_bulky_public_captures_pack_losslessly_without_renaming_report_or_small_assets(self):
+        import gzip
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            target=fixture(root/'evidence',axi=True)
+            axi=json.loads((target/'axi-transactions.json').read_bytes())
+            note='large original evidence <not HTML> '*(1024**2//25)
+            axi['sections']['axi']['issues']=[note]
+            site.dump(target/'axi-transactions.json',axi)
+            site.dump(target/'protocol-transactions.json',{
+                'schema_version':1,'capture_complete':True,'issues':[],
+                'run':axi['run'],'sources':[{'id':'cpu','protocol':'axi4',
+                           'role':'initiator','clock_domain':'clk'}],
+                'records':[{'kind':'event','source':'cpu','protocol':'axi4',
+                            'operation':'read','start_ps':1,'end_ps':1,
+                            'status':'observed','fields':{'note':note}}]})
+            (target/'axi-events.jsonl').write_text(json.dumps({'exact':note})+'\n')
+            (target/'protocol-events.jsonl').write_text('{"small":"unchanged"}\n')
+            output=root/'site'
+            built=site.build(output,root/'evidence','r987r/xezim-hello-world',SHA,CONFIG)
+            entry,=built['entries']
+            self.assertEqual(entry['path'],'runs/123-1/chip-boot/report.html')
+            self.assertEqual(entry['source_sha'],SHA)
+            self.assertEqual(entry['protocol_observations'],1)
+            compressed=entry['compressed_assets']
+            self.assertEqual(set(compressed),{'axi-transactions.json','axi-events.jsonl',
+                                              'protocol-transactions.json'})
+            report=output/entry['path']
+            for name,packed in compressed.items():
+                self.assertFalse(report.with_name(name).exists())
+                self.assertEqual(gzip.decompress(report.with_name(packed).read_bytes()),
+                                 (target/name).read_bytes())
+                self.assertIn(f'href="{packed}"',report.read_text())
+            self.assertEqual(report.with_name('protocol-events.jsonl').read_bytes(),
+                             (target/'protocol-events.jsonl').read_bytes())
+            for name,source in [('report.html','axi-transactions.json.gz'),
+                                ('protocols.html','protocol-transactions.json.gz')]:
+                html=report.with_name(name).read_text()
+                self.assertIn(f'data-capture-source="{source}"',html)
+                self.assertNotIn('large original evidence',html)
+            explorer=(output/'explorer.html').read_text()
+            self.assertIn('runs/123-1/chip-boot/protocol-transactions.json.gz',explorer)
+            self.assertEqual(json.loads((output/'data/site.json').read_text())['entries'][0]
+                             ['compressed_assets'],compressed)
 
     def test_generic_only_report_keeps_provenance_and_page(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -630,6 +1119,269 @@ class PublicationTests(unittest.TestCase):
             self.assertTrue(entries[0]['passed'])
             self.assertIn('excluded unverified identity',index_notes[0])
 
+    def test_previously_published_legacy_route_survives_rolling_window_until_provider_removes_it(self):
+        from unittest.mock import Mock
+
+        repo='r987r/xezim-hello-world'
+        workflow='ddr4-foundation.yml'
+        path='.github/workflows/'+workflow
+        target='ddr4-standalone'
+        old_report='runs/123-1/ddr4-standalone/report.html'
+        source_sha='b'*40
+        head_sha='a'*40
+        sha_before='d'*40
+        checked_repo={'full_name':repo}
+        old_run={'id':123,'run_attempt':1,'head_sha':head_sha,'head_branch':'legacy-ddr',
+                 'event':'pull_request','status':'completed','conclusion':'success',
+                 'name':'DDR4 foundation','path':path,'repository':checked_repo,
+                 'head_repository':checked_repo,'created_at':'2026-11-04T00:00:00Z',
+                 'updated_at':'2026-11-04T00:01:00Z',
+                 'html_url':f'https://github.com/{repo}/actions/runs/123',
+                 'verified_merged_pr':20}
+        new_run=dict(old_run,id=124,head_branch='main',event='workflow_dispatch',
+                     html_url=f'https://github.com/{repo}/actions/runs/124')
+        published=dict(new_run,id=100,path='.github/workflows/pages.yml',head_sha=sha_before)
+        trace={'schema_version':1,'run':{'target':target,'engine':'cocotb-verilator',
+            'commit':source_sha,'dirty':False,'workflow_run_id':'123','workflow_attempt':'1'},
+            'capture_complete':True,'issues':[],
+            'sources':[{'id':'memory0.ddr0.dfi','protocol':'dfi','role':'link',
+                        'clock_domain':'ddr_source_clk','implementation':'test_fixture'}],
+            'records':[{'kind':'event','source':'memory0.ddr0.dfi','protocol':'dfi',
+                        'operation':'rd','status':'observed','start_ps':100,
+                        'end_ps':200,'id':None,'fields':{'dfi_phase':2}}]}
+        plan={'target':target,'engine':'cocotb-verilator'}
+        result={'target':target,'passed':True,'stage':'run'}
+        trace_bytes=json.dumps(trace).encode()
+        result_bytes=json.dumps(result).encode()
+        archive=io.BytesIO()
+        with zipfile.ZipFile(archive,'w') as z:
+            z.writestr('result.json',result_bytes)
+            z.writestr('plan.json',json.dumps(plan))
+            z.writestr('protocol-transactions.json',trace_bytes)
+        original=archive.getvalue()
+        digest='sha256:'+hashlib.sha256(original).hexdigest()
+        artifact={'id':900,'name':'ddr4-dfi-123','expired':False,'size_in_bytes':len(original),
+                  'digest':digest,'workflow_run':{'id':123}}
+        seed={'repository':repo,'production':{'run_id':100,'source_sha':sha_before,
+              'site_index_sha256':'c'*64},'reports':[{'run_id':123,'attempt':1,
+              'workflow':path,'merged_pr':20,'head_sha':head_sha,'tested_sha':source_sha,
+              'report_path':old_report,'artifact_id':900,'artifact_name':artifact['name'],
+              'artifact_digest':digest}]}
+        selected=[old_run]
+        retained_fault={}
+
+        def request(url,binary=False):
+            if url.endswith('/123/artifacts?per_page=100'):
+                return {'artifacts':[artifact.copy()]}
+            if url.endswith('/124/artifacts?per_page=100'):
+                return {'artifacts':[]}
+            if url.endswith('/100'):
+                return published.copy()
+            if url.endswith('/123/attempts/1'):
+                return old_run.copy()
+            if url.endswith('/artifacts/900'):
+                if 'http' in retained_fault:
+                    raise HTTPError(url,retained_fault['http'],'fixture',{},None)
+                return dict(artifact,**retained_fault.get('metadata',{}))
+            if url.endswith('/pulls/20'):
+                return {'number':20,'merged_at':'2026-11-05T00:00:00Z',
+                        'head':{'sha':head_sha,'ref':'legacy-ddr'},
+                        'base':{'ref':'main','repo':checked_repo}}
+            if url.endswith('/git/commits/'+source_sha):
+                return {'parents':[{'sha':'c'*40},{'sha':head_sha}]}
+            if url.endswith('/artifacts/900/zip') and binary:
+                return retained_fault.get('zip',original)
+            raise AssertionError('unexpected API request: '+url)
+
+        client=Mock(repository=repo,request=Mock(side_effect=request))
+        producers={workflow:{'file':workflow,'label':old_run['name'],
+                             'artifacts':[artifact['name']]}}
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(site,'discover_test_workflows',return_value=producers), \
+             patch.object(site,'merged_main_pr_heads',return_value={(head_sha,'legacy-ddr'):20}), \
+             patch.object(site,'select_workflow_runs',return_value=({workflow:selected},[])), \
+             patch.object(site,'verified_pr_tree_equivalent',return_value=False):
+            root=Path(tmp)
+            evidence=root/'evidence'
+            out=root/'site'
+            site.collect(client,CONFIG,evidence,seed)
+            first=site.build(out,evidence,repo,SHA,CONFIG)
+            self.assertEqual([e['path'] for e in first['entries']],[old_report])
+            self.assertNotIn('retained_legacy_comparison',first['entries'][0])
+            selected[:]=[new_run]
+            site.collect(client,CONFIG,evidence,seed)
+            second=site.build(out,evidence,repo,SHA,CONFIG)
+            kept,=second['entries']
+            self.assertEqual(kept['path'],old_report)
+            self.assertIsNone(kept['canonical_id'])
+            self.assertTrue(kept['retained_legacy_comparison'])
+            self.assertEqual(kept['source_sha'],source_sha)
+            self.assertNotIn('verified_site_source_sha',kept)
+            self.assertEqual((out/old_report).with_name('protocol-transactions.json').read_bytes(),
+                             trace_bytes)
+            self.assertEqual((out/old_report).with_name('result.json').read_bytes(),result_bytes)
+            notes=(evidence/'collection.json').read_bytes()
+            saved=(evidence/'123-1/artifact-900/protocol-transactions.json')
+
+            for fault,error in (
+                    ({'http':503}, HTTPError),
+                    ({'metadata':{'size_in_bytes':2*1024**2}}, ValueError),
+                    ({'zip':original[:-1]+bytes([original[-1]^1])}, ValueError)):
+                with self.subTest(fault=fault):
+                    retained_fault.clear()
+                    retained_fault.update(fault)
+                    with self.assertRaises(error):
+                        site.collect(client,CONFIG,evidence,seed)
+                    self.assertEqual(saved.read_bytes(),trace_bytes)
+                    self.assertEqual((evidence/'collection.json').read_bytes(),notes)
+            retained_fault.clear()
+            with self.assertRaisesRegex(ValueError,'oversized legacy comparison inventory'):
+                site.collect(client,CONFIG,evidence,dict(seed,reports=seed['reports']*5))
+            self.assertEqual(saved.read_bytes(),trace_bytes)
+            forged=dict(seed,production=dict(seed['production'],source_sha='e'*40))
+            with self.assertRaisesRegex(ValueError,'verified production Pages run'):
+                site.collect(client,CONFIG,evidence,forged)
+            self.assertEqual(saved.read_bytes(),trace_bytes)
+            for fault,reason in (({'metadata':{'expired':True}},'original artifact expired'),
+                                 ({'http':410},'original run or artifact no longer offered')):
+                with self.subTest(fault=fault):
+                    retained_fault.clear()
+                    site.collect(client,CONFIG,evidence,seed)
+                    self.assertTrue(saved.is_file())
+                    retained_fault.update(fault)
+                    site.collect(client,CONFIG,evidence,seed)
+                    after=site.build(out,evidence,repo,SHA,CONFIG)
+                    self.assertFalse(after['entries'])
+                    self.assertFalse((out/old_report).exists())
+                    self.assertFalse(saved.exists())
+                    self.assertTrue(any(reason in n for n in after['notes']))
+
+    def test_collection_refresh_expires_old_evidence_without_rewriting_retained_bytes(self):
+        from unittest.mock import Mock
+        from test_identity import relative_path, selected
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            evidence=root/'evidence'
+            evidence.mkdir()
+            # Neither a numeric name nor a symlink is evidence-cache ownership.
+            (evidence/'987-1').mkdir()
+            (evidence/'987-1'/'keep').write_text('unrelated')
+            (evidence/'988-1').symlink_to(evidence/'987-1',target_is_directory=True)
+            target='chip-boot'
+            source=b'/original/selected.sv\n'
+            (root/'sources.f').write_bytes(source)
+            plans={}
+            server={}
+            snapshots={}
+            downloads=[]
+
+            def records(run_id, canonical=False):
+                plan={'engine':'cocotb-verilator','sources':'noc','top':'full_chip_tb',
+                      'logical_test':'multicore-cold-boot'}
+                result={'target':target,'passed':True,'stage':'all'}
+                files={}
+                relative=Path(target)
+                if canonical:
+                    identity=selected(target,plan,filelist=root/'sources.f',
+                                      run_id=f'ci-{run_id}-a1-012345abcdef')
+                    relative=relative_path(identity)
+                    files['identity.json']=json.dumps(identity)
+                    plan['identity']=identity
+                    result.update(identity_sha256=identity['identity_sha256'],
+                                  canonical_id=relative.as_posix())
+                transcript=f'actual simulator log {run_id}\n'.encode()
+                files.update({'result.json':json.dumps(result),'plan.json':json.dumps(plan),
+                              'sources.f':source,'simulation.log':transcript})
+                buffer=io.BytesIO()
+                with zipfile.ZipFile(buffer,'w') as archive:
+                    for name,content in files.items():
+                        archive.writestr(str(relative/name),content)
+                payload=buffer.getvalue()
+                server[run_id]=payload
+                snapshots[run_id]=[{'id':run_id,'name':f'ci-{run_id}',
+                                    'size_in_bytes':len(payload),'expired':False}]
+                plans[run_id]=(transcript,
+                               Path('runs')/(relative if canonical else Path(f'{run_id}-1')/relative))
+                return {'id':run_id,'run_attempt':1,'head_sha':SHA,'head_branch':'main',
+                        'event':'workflow_dispatch','name':'Chip boot','status':'completed',
+                        'conclusion':'success','path':'.github/workflows/full-chip.yml',
+                        'created_at':'2026-11-04T00:00:00Z','updated_at':'2026-11-04T00:01:00Z',
+                        'html_url':f'https://github.com/r987r/xezim-hello-world/actions/runs/{run_id}'}
+
+            runs=[records(123),records(124),records(125),records(126),records(127),
+                  records(128,canonical=True)]
+            workflows={'full-chip.yml':{'file':'full-chip.yml','label':'Chip boot',
+                                       'artifacts':['ci-${{ github.run_id }}']}}
+            race={}
+
+            def request(path,binary=False):
+                if path.endswith('/artifacts?per_page=100'):
+                    return {'artifacts':snapshots[int(path.split('/')[-2])]}
+                if path.endswith('/zip') and binary:
+                    artifact_id=int(path.split('/')[-2])
+                    downloads.append(artifact_id)
+                    if artifact_id in race:
+                        raise HTTPError(path,race[artifact_id],'test provider response',{},None)
+                    return server[artifact_id]
+                raise AssertionError('unexpected network request: '+path)
+
+            client=Mock(repository='r987r/xezim-hello-world',request=Mock(side_effect=request))
+            out=root/'site'
+            with patch.object(site,'discover_test_workflows',return_value=workflows), \
+                 patch.object(site,'merged_main_pr_heads',return_value={}), \
+                 patch.object(site,'select_workflow_runs',
+                              return_value=({'full-chip.yml':runs},[])), \
+                 patch.object(site.subprocess,'check_output',return_value=(SHA+'\n').encode()):
+                site.collect(client,CONFIG,evidence)
+                first=site.build(out,evidence,client.repository,SHA,CONFIG)
+                self.assertEqual({e['run_id'] for e in first['entries']},set(plans))
+                for _,path in plans.values():
+                    self.assertTrue((out/path/'report.html').is_file())
+                old_notes=(evidence/'collection.json').read_bytes()
+
+                # A still-selected run with a provider-expired or deleted archive,
+                # an archive deleted after list(), and a run outside the window.
+                snapshots[123][0]['expired']=True
+                snapshots[124].clear()
+                race[125]=410
+                runs.remove(next(r for r in runs if r['id']==126))
+                # A non-retention API failure after earlier runs were processed
+                # must leave the prior committed evidence and notes intact.
+                race[128]=503
+                with self.assertRaises(HTTPError):
+                    site.collect(client,CONFIG,evidence)
+                self.assertEqual((evidence/'collection.json').read_bytes(),old_notes)
+                self.assertTrue((evidence/'123-1/artifact-123').is_dir())
+                self.assertTrue((evidence/'126-1/artifact-126').is_dir())
+
+                del race[128]
+                downloads.clear()
+                site.collect(client,CONFIG,evidence)
+                self.assertEqual(downloads,[125,127,128])
+                second=site.build(out,evidence,client.repository,SHA,CONFIG)
+                # An incoming run must not replace an unrelated symlink at
+                # its exact destination, nor disturb the committed snapshot.
+                notes=(evidence/'collection.json').read_bytes()
+                runs.append(records(988))
+                with self.assertRaisesRegex(ValueError,'unowned path collides'):
+                    site.collect(client,CONFIG,evidence)
+                self.assertEqual((evidence/'collection.json').read_bytes(),notes)
+
+            self.assertEqual({e['run_id'] for e in second['entries']},{127,128})
+            self.assertTrue(any('expired artifact ci-123' in note for note in second['notes']))
+            self.assertTrue(any('expired or removed during collection' in note for note in second['notes']))
+            for absent in (123,124,125,126):
+                self.assertFalse((evidence/f'{absent}-1'/f'artifact-{absent}').exists())
+                self.assertFalse((out/plans[absent][1]/'report.html').exists())
+            self.assertFalse((evidence/'126-1').exists())
+            for retained in (127,128):
+                raw,path=plans[retained]
+                self.assertTrue((out/path/'report.html').is_file())
+                self.assertEqual((out/path/'simulation.log').read_bytes(),raw)
+            self.assertEqual((evidence/'987-1'/'keep').read_text(),'unrelated')
+            self.assertTrue((evidence/'988-1').is_symlink())
+
     def test_quarantine_wrong_historical_provenance_keeps_other_artifacts(self):
         run={'id':123,'head_sha':SHA,'run_attempt':2}
         def record(commit=SHA,workflow_id=123,attempt=2,dirty=False):
@@ -741,7 +1493,29 @@ class PublicationTests(unittest.TestCase):
 
     def test_pcie_compact_ci_artifact_and_suite_navigation_present(self):
         workflow=(ROOT/".github/workflows/pcie0-integrated.yml").read_text()
-        self.assertIn("path: .tools/regression/chip-pcie-host/",workflow)
+        # Workflow artifact paths may be multiline YAML scalars: parse
+        # the selected path, rather than demanding an indentation spelling.
+        parsed=yaml.safe_load(workflow)
+        artifact_paths=[str(step.get("with",{}).get("path",""))
+                        for job in parsed["jobs"].values()
+                        for step in job.get("steps",[])
+                        if step.get("uses","").startswith("actions/upload-artifact@")]
+        self.assertTrue(any("format('.tools/runs/{0}/', steps.pcie-host-execution" in path
+                            for path in artifact_paths),
+                        "PCIe CI must preserve the selected host regression evidence")
+        for mode in ("legacy", "relocated"):
+            self.assertTrue(any(
+                f"steps.native-noc.outputs.{mode}_canonical_id != '' && "
+                f"format('.tools/runs/{{0}}/', steps.native-noc.outputs.{mode}_canonical_id)"
+                in path for path in artifact_paths),
+                "each original standalone PCIe execution must retain its native archive")
+        for path in artifact_paths:
+            if "steps.pcie-host-execution" in path:
+                # The real preflight source keeps .tools/ as the upload
+                # common root: do not strip the host's simulator component.
+                self.assertIn(".tools/pcie0/normalized/pcie_axi_master.v", path.splitlines())
+        self.assertNotIn(".tools/pcie0/noc-builds/", workflow)
+        self.assertNotIn("pcie_bridge_check.vvp", workflow)
         self.assertNotIn("            .tools/pcie0/full_chip_build/",workflow)
         self.assertGreaterEqual(CONFIG["max_archive_mib"],130)
         site_html=(ROOT/"tools/templates/site_runs.html").read_text()
@@ -750,6 +1524,32 @@ class PublicationTests(unittest.TestCase):
         self.assertIn('No recorded result',site_html)
         self.assertIn('const key=identityKey+"|"+e.workflow',site_html)
         self.assertIn('e.config_target',site_html)
+
+    def test_isolated_outbound_artifact_is_not_a_regression_report_producer(self):
+        workflow = ".github/workflows/pcie-outbound.yml"
+        jobs = yaml.safe_load((ROOT / workflow).read_text())["jobs"]
+        archive = next(step for step in jobs["outbound-pcie-rtl"]["steps"]
+                       if step.get("uses", "").startswith("actions/upload-artifact@"))
+        self.assertEqual(archive["with"]["name"], "pcie-outbound-${{ github.run_id }}")
+        self.assertEqual(archive["with"]["path"].splitlines(), [
+            "dv/pcie0/upstream.lock.json", "${{ steps.native-outbound.outputs.archive_dir }}"])
+        self.assertIn("steps.native-outbound.outputs.archive_dir != ''", archive["if"])
+        # The prefix-based archive matcher must never collect this name:
+        # old native ZIPs under that name have a standalone scoreboard named
+        # result.json but it does not meet the shared regression schema.
+        discovered = site.discover_test_workflows(ROOT)["pcie-outbound.yml"]
+        self.assertEqual(discovered["artifacts"], [
+            "pcie-outbound-fullchip-${{ github.run_id }}"])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            directory = fixture(root / "evidence")
+            (directory / "result.json").unlink()
+            (directory / "outbound-result.json").write_text('{"passed":true}')
+            runs, reports, notes = site.evidence_index(
+                root / "evidence", root / "site", "r987r/xezim-hello-world")
+            self.assertEqual(len(runs), 1)
+            self.assertEqual(reports, [])
+            self.assertEqual(notes, [])
 
     def test_archive_digest_and_traversal_are_checked(self):
         for name in ('../escape','/absolute','dir/../../escape','dir\\escape'):

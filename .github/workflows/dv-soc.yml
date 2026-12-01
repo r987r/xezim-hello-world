@@ -20,6 +20,10 @@ on:
       - 'tools/generate.py'
       - 'tools/interface_contracts.py'
       - 'tools/regress.py'
+      - 'tools/run_workspace.py'
+      - 'tools/test_identity.py'
+      - 'tests/test_run_workspace.py'
+      - 'tools/selected_rtl_provenance.py'
       - 'tools/sim_cocotb.py'
       - 'tools/ip_fetch.py'
       - 'tests/test_boot_policy.py'
@@ -63,7 +67,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Install configuration parser
-        run: python -m pip install --disable-pip-version-check -r requirements.txt
+        run: python -m pip install --disable-pip-version-check -r requirements.txt -r csr/requirements.txt
       - name: Install pinned upstream FlooGen (no simulator rebuild)
         run: |
           set -euo pipefail
@@ -90,20 +94,35 @@ jobs:
           chmod +x ".tools/bin/$XEZIM_ASSET_NAME"
           echo "XEZIM_BIN=$GITHUB_WORKSPACE/.tools/bin/$XEZIM_ASSET_NAME" >> "$GITHUB_ENV"
       - name: Run YAML-defined Xezim profiles and relocated cold boot
-        run: python3 tools/regress.py xezim diagnostics
-      - name: Verify canonical Xezim smoke/SRAM execution and source archive
+        run: |
+          set -euo pipefail
+          PYTHONPATH=tools python3 - <<'PYTHON'
+          from pathlib import Path
+          from regress import expand, load_config
+          from run_workspace import uses_canonical_workspace
+
+          config = load_config(Path('config/regression.yaml'))
+          for target in expand(config, ['xezim', 'diagnostics']):
+              if not uses_canonical_workspace(target, config['tests'][target], stage='all'):
+                  raise SystemExit(f'{target}: Xezim CI requires a canonical archive producer')
+          PYTHON
+          python3 tools/regress.py xezim diagnostics
+      - name: Verify canonical Xezim simulations and source archives
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import yaml
-          from tools.run_workspace import require_completed_xezim_run
-          tests = yaml.safe_load(Path('config/regression.yaml').read_text())['tests']
-          for target in ('smoke', 'sram'):
-              result = require_completed_xezim_run(
-                  Path('.tools/runs'), target, tests[target])
-              print('PASS canonical Xezim producer:', result['canonical_id'])
-              if (Path('.tools/regression') / target).exists():
-                  raise AssertionError('legacy test alias unexpectedly written: ' + target)
+          import sys
+          sys.path.insert(0, 'tools')
+          from regress import expand, load_config
+          from run_workspace import require_completed_xezim_run
+          config = load_config(Path('config/regression.yaml'))
+          for target in expand(config, ['xezim', 'diagnostics']):
+              test = config['tests'][target]
+              result = require_completed_xezim_run(Path('.tools/runs'), target, test)
+              print('PASS canonical Xezim producer:', result['canonical_id'], result['status'])
+          legacy = Path('.tools/regression')
+          if legacy.exists() or legacy.is_symlink():
+              raise SystemExit('legacy Xezim workspace unexpectedly written')
           PY
       - name: Retain resolved filelists, commands and results
         if: always()
@@ -111,7 +130,6 @@ jobs:
         with:
           name: heterogeneous-soc-results
           path: |
-            .tools/regression/
             .tools/runs/
             gen/boot/manifest.json
             gen/memory/manifest.json

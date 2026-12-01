@@ -93,6 +93,17 @@ class ExternalAdapterTests(unittest.TestCase):
         self.assertEqual(result["elaborated_top"], "soc_top")
         self.assertTrue(result["hardware_only_elaboration"])
         self.assertEqual(result["source_count"], 2)
+
+        def run_netlist(argv, **kwargs):
+            self.assertEqual(argv[argv.index("--threads") + 1], "1")
+            self.assertEqual(argv[argv.index("-f") + 1], str(source_list))
+            Path(argv[argv.index("--save-netlist") + 1]).write_text('{"version":4}')
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with patch("design_netlist.shutil.which", return_value="/mock/slang-netlist"), \
+             patch("design_netlist.subprocess.run", side_effect=run_netlist):
+            design_netlist.analyze(self.root, "fake", "netlist", out,
+                                   hardware_top="soc_top")
         for invalid in ("full_chip_tb", "invented_top"):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "hardware-only"):
                 design_netlist.analyze(self.root, "fake", "ports", out,
@@ -105,12 +116,14 @@ class ExternalAdapterTests(unittest.TestCase):
     def test_tool_failure_removes_stale_output(self):
         outfile = self.root / "netlist.json"
         outfile.write_text('{"stale":true}')
+        sidecar = outfile.with_name(outfile.name + ".meta.json")
+        sidecar.write_text('{"stale":true}')
         with patch("design_netlist.shutil.which", return_value="/mock/slang-netlist"), \
              patch("design_netlist.subprocess.run", return_value=subprocess.CompletedProcess([], 1, "", "bad RTL")):
             with self.assertRaisesRegex(ValueError, "bad RTL"):
                 design_netlist.analyze(self.root, "fake", "netlist", outfile)
         self.assertFalse(outfile.exists())
-
+        self.assertFalse(sidecar.exists())
 
     def test_error_excerpt_preserves_first_real_elaboration_error_and_full_raw_log(self):
         outfile = self.root / "out/netlist.json"

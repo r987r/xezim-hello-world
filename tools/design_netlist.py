@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail-closed per-profile slang-netlist / slang-report export.
 
-Reuses .tools/regression/PROFILE/sources.f produced by tools/regress.py.
+Uses the attested compiler filelist produced by tools/regress.py.
 No floating toolchain download and no fallback to guessed connectivity.
 """
 from __future__ import annotations
@@ -21,12 +21,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def analyze(root: Path, profile: str, mode: str, output: Path,
             *, netlist_binary: str = "slang-netlist",
-            report_binary: str = "slang-report",
+            report_binary: str = "slang-report", files_workspace: Path | None = None,
             hardware_top: str | None = None) -> dict:
     root = root.resolve()
     if mode not in ("netlist", "ports", "drivers", "variables"):
         raise ValueError(f"unsupported export mode: {mode}")
-    attested = selected(root, profile)
+    attested = selected(root, profile, files_workspace=files_workspace)
     source_list = attested["source_list"]
     elaborated_top = attested["top"]
     if hardware_top is not None:
@@ -53,7 +53,8 @@ def analyze(root: Path, profile: str, mode: str, output: Path,
     # the current selected source closure.
     stdout_log = output.with_name(output.name + ".failed.stdout.log")
     stderr_log = output.with_name(output.name + ".failed.stderr.log")
-    for stale in (stdout_log, stderr_log):
+    meta_path = output.with_name(output.name + ".meta.json")
+    for stale in (stdout_log, stderr_log, meta_path):
         if stale.exists():
             stale.unlink()
     # Pinned third-party tech_cells_generic includes modules without local
@@ -75,6 +76,10 @@ def analyze(root: Path, profile: str, mode: str, output: Path,
             "-Wno-error=multiple-always-assigns",
             "--top", elaborated_top, "-f", str(source_list)]
     if mode == "netlist":
+        if hardware_top is not None:
+            # Keep export resource usage bounded on hosted runners. This
+            # changes graph worker count, not the attested compiler inputs.
+            args += ["--threads", "1"]
         args += ["--save-netlist", str(output)]
     else:
         args += ["--" + mode, "--format", "json"]
@@ -130,7 +135,7 @@ def analyze(root: Path, profile: str, mode: str, output: Path,
             "tool_diagnostics": run.stderr.splitlines(),
             "upstream_sram_multi_driver_warnings": multi_driver_diags,
             "sram_driver_conformance_proven": not bool(multi_driver_diags)}
-    (output.parent / (output.name + ".meta.json")).write_text(
+    meta_path.write_text(
         json.dumps(meta, indent=2) + "\n")
     return meta
 
@@ -138,6 +143,7 @@ def analyze(root: Path, profile: str, mode: str, output: Path,
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", required=True)
+    parser.add_argument("--files-workspace", type=Path)
     parser.add_argument("--mode", choices=["netlist", "ports", "drivers", "variables"],
                         default="ports")
     parser.add_argument("--output", type=Path, required=True)
@@ -149,7 +155,7 @@ def main():
     args = parser.parse_args()
     result = analyze(args.root, args.profile, args.mode, args.output,
                      netlist_binary=args.slang_netlist, report_binary=args.slang_report,
-            hardware_top=args.hardware_top)
+                     files_workspace=args.files_workspace, hardware_top=args.hardware_top)
     print(json.dumps(result, indent=2))
 
 

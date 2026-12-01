@@ -14,7 +14,29 @@ from pathlib import Path
 import yaml
 
 
-def selected(root: Path, profile: str) -> dict:
+try:
+    from .run_workspace import selected_run_folder, uses_canonical_workspace
+except ImportError:
+    from run_workspace import selected_run_folder, uses_canonical_workspace
+
+
+def explicit_files_review(root: Path, profile: str, definition: dict,
+                          files_workspace: Path | None) -> tuple[Path, dict] | None:
+    """Bind local combined review to one original source-only invocation."""
+    try:
+        from .combined_source_projection import PROFILE, verified_files_archive
+    except ImportError:
+        from combined_source_projection import PROFILE, verified_files_archive
+    if profile != PROFILE:
+        if files_workspace is not None:
+            raise ValueError("--files-workspace only applies to the combined profile")
+        return None
+    if files_workspace is None:
+        raise ValueError(f"{PROFILE}: pass --files-workspace from the exact FILES output")
+    return verified_files_archive(root, files_workspace, definition)
+
+
+def selected(root: Path, profile: str, *, files_workspace: Path | None = None) -> dict:
     root = Path(root).resolve()
     if not isinstance(profile, str) or not profile or "/" in profile or ".." in profile:
         raise ValueError("invalid regression profile")
@@ -22,7 +44,15 @@ def selected(root: Path, profile: str) -> dict:
     test = config.get("tests", {}).get(profile)
     if not isinstance(test, dict) or not isinstance(test.get("top"), str):
         raise ValueError(f"unknown or non-elaboratable profile: {profile}")
-    folder = root / ".tools/regression" / profile
+    explicit = explicit_files_review(root, profile, test, files_workspace)
+    if explicit is not None:
+        folder, _ = explicit
+    else:
+        folder = selected_run_folder(root, profile, test)
+        if folder is None:
+            raise ValueError(f"{profile}: missing original resolved filelist/plan")
+        if uses_canonical_workspace(profile, test):
+            verify_selected_archive(root, profile, test, directory=folder)
     source_list, plan_file = folder / "sources.f", folder / "plan.json"
     if not source_list.is_file() or not plan_file.is_file():
         raise ValueError(f"{profile}: missing original resolved filelist/plan")
@@ -211,7 +241,7 @@ def archive_selected_filelist(root: Path, profile: str, definition: dict,
             generated[rel] = sha
     extensions = {".sv", ".svh", ".v", ".vh", ".json", ".yaml", ".yml",
                   ".hex", ".mem", ".bin", ".elf"}
-    for subdir in ("variant", "boot", "memory", "csr", "ddr", "noc"):
+    for subdir in ("variant", "boot", "memory", "memory-input", "csr", "ddr", "noc"):
         directory = folder / subdir
         if not directory.exists():
             continue
@@ -293,8 +323,11 @@ def archive_selected_filelist(root: Path, profile: str, definition: dict,
 def verify_selected_archive(root: Path, profile: str, definition: dict, *, directory: Path | None = None) -> dict:
     """Fail closed on stale, foreign, missing or tampered source/artifact bytes."""
     root = Path(root).resolve()
-    folder = Path(directory) if directory is not None else root / ".tools/regression" / profile
-    if directory is not None:
+    canonical = directory is not None or uses_canonical_workspace(profile, definition)
+    folder = Path(directory) if directory is not None else selected_run_folder(root, profile, definition)
+    if folder is None:
+        raise ValueError("selected compiler-input manifest missing or unsafe")
+    if canonical:
         try:
             from .run_workspace import verify_run
         except ImportError:
@@ -345,6 +378,16 @@ def verify_selected_archive(root: Path, profile: str, definition: dict, *, direc
             or identity.get("selection", {}).get("filelist_sha256")
                != value.get("filelist_sha256")):
         raise ValueError("selected plan/identity differs from recorded compiler inputs")
+    if canonical and plan.get("source_target") == "memory":
+        try:
+            from .test_identity import MEMORY_CONFIG_SNAPSHOT, validate
+        except ImportError:
+            from test_identity import MEMORY_CONFIG_SNAPSHOT, validate
+        validate(identity, target=profile, plan=plan)
+        memory = identity["selection"].get("memory_config_effective")
+        source = (folder / MEMORY_CONFIG_SNAPSHOT).relative_to(root).as_posix()
+        if not memory or value["generated_sha256"].get(source) != memory["sha256"]:
+            raise ValueError("selected memory configuration snapshot differs from identity")
     declared_networks = plan.get("selected_networks", {})
     if set(declared_networks) != set(value.get("network_filelists", {})):
         raise ValueError("selected NoC network selection changed since archive")
@@ -404,7 +447,7 @@ def verify_selected_archive(root: Path, profile: str, definition: dict, *, direc
 
 
 def explain_target(root: Path, name: str, definition: dict,
-                   regression_config: dict) -> dict:
+                   regression_config: dict, *, files_workspace: Path | None = None) -> dict:
     """Read-only reviewer entry point; never infer uncompiled RTL is active."""
     from stimulus_catalog import load as load_stimuli
     from runtime_contract import validate_migration_inventory
@@ -412,7 +455,17 @@ def explain_target(root: Path, name: str, definition: dict,
     stimulus = load_stimuli(regression_config)[name]
     adoption = validate_migration_inventory(regression_config, root=root)[name]
     mode = definition.get("firmware_mode")
-    hint = (f".tools/regression/{name}/variant/soc_top.sv" if mode
+    try:
+        from .combined_source_projection import PROFILE as combined_profile, verified_files_archive
+    except ImportError:
+        from combined_source_projection import PROFILE as combined_profile, verified_files_archive
+    is_combined = name == combined_profile
+    if files_workspace is not None and not is_combined:
+        raise ValueError("explicit files review requires the combined profile")
+    if not (is_combined or uses_canonical_workspace(name, definition)):
+        raise ValueError(f'{name}: no canonical workspace for this source selection')
+    run_directory = ".tools/runs/<simulator>/<config_target>/<testname>/<run_id>"
+    hint = (f"{run_directory}/variant/soc_top.sv" if mode
             else "gen/chip/soc_top.sv" if definition.get("top") in
             ("full_chip_tb", "full_chip_dma_tb") else None)
     detail = {
@@ -434,15 +487,26 @@ def explain_target(root: Path, name: str, definition: dict,
         "expected_soc_top_path_hint_not_verified": hint,
         "selected_source_status": "declared_only_no_resolved_filelist",
         "resolve_without_simulation": f"python3 tools/regress.py {name} --stage files",
-        "run_directory": f".tools/regression/{name}",
+        "run_directory": run_directory,
     }
-    selected_manifest = root / ".tools/regression" / name / "selected-rtl-manifest.json"
-    if selected_manifest.is_file() or selected_manifest.is_symlink():
-        snapshot = verify_selected_archive(root, name, definition)
+    if is_combined:
+        # No implicit latest-run selection: without a path this is catalog-only,
+        # even when unrelated historical or native simulation workspaces exist.
+        if files_workspace is None:
+            return detail
+        folder, snapshot = verified_files_archive(root, files_workspace, definition)
+    else:
+        folder = selected_run_folder(root, name, definition)
+        snapshot = None
+    selected_manifest = folder / "selected-rtl-manifest.json" if folder else None
+    if selected_manifest is not None and (selected_manifest.is_file() or selected_manifest.is_symlink()):
+        detail["run_directory"] = folder.relative_to(root).as_posix()
+        if snapshot is None:
+            snapshot = verify_selected_archive(root, name, definition)
         detail["selected_source_status"] = (
             "verified_selected_filelist_and_generated_bytes_not_elaborated")
         detail["selected_inputs"] = {
-            "manifest": f".tools/regression/{name}/selected-rtl-manifest.json",
+            "manifest": selected_manifest.relative_to(root).as_posix(),
             "archive": snapshot["archive"],
             "compiler_input_sha256": snapshot["compiler_input_sha256"],
             "source_count": snapshot["source_count"],

@@ -64,12 +64,18 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
          image_prefix='gen/chip', cpu_dma_mode=False, pcie_host_mode=False,
          pcie_outbound_mode=False,
          ethernet_mode=False, ethernet_cpu_mode=False,
-         real_ddr_mode=False, ddr_wb_base=0, ddr_wb_adr_bits=30, peakrdl_reset=False):
+         real_ddr_mode=False, ddr_wb_base=0, ddr_wb_adr_bits=30,
+         peakrdl_reset=False, scenario_action_count=0):
     """Emit normal or opt-in compiled CPU Ethernet/PCIe/DMA firmware."""
     if ethernet_cpu_mode and not (ethernet_mode and cpu_dma_mode):
         raise ValueError('real Ethernet CPU test requires active Ethernet and C-hook')
     if cpu_dma_mode != (cpu0_run_hook is not None):
         raise ValueError('CPU DMA mode requires a valid compiled C hook')
+    if (type(scenario_action_count) is not int or
+            not 0 <= scenario_action_count <= 4096 or
+            (scenario_action_count and
+             (not cpu_dma_mode or pcie_host_mode or real_ddr_mode))):
+        raise ValueError('SCN-C action-count budget requires modeled DDR CPU scenario only')
     if real_ddr_mode and not cpu_dma_mode:
         raise ValueError('real DDR requires CPU/iDMA firmware mode')
     if real_ddr_mode and not (1 <= ddr_wb_adr_bits <= 30 and ddr_wb_base >= 0 and ddr_wb_base % 0x4000 == 0):
@@ -107,7 +113,7 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
         raise ValueError('generated chip DMA requires pinned PULP iDMA')
     probe = probe_ports()
     cfgprobe = probe_ports('cfgprobe', addr_bits=32, data_bits=32, id_bits=1)
-    lines = ['// Generated chip boot + DMA configuration: see gen/chip/manifest.json.',
+    lines = ['`timescale 1ns/1ps', '// Generated chip boot + DMA configuration: see gen/chip/manifest.json.',
              'module soc_top #(parameter bit ProbeEnable = 0, DmaEnable = 0, DmaTestMode = 0) (input logic clk_i, rst_ni,', f'  input logic [{count-1}:0] hold_mask_i,',
               *(['  input logic ddr_init_mode_i,', '  input logic ddr_negative_mode_i,'] if real_ddr_mode else []),
              f'  output logic [{count-1}:0] dma_irq_o, dma_irq_pending_o,',
@@ -162,6 +168,10 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
             raise ValueError('CPU config address classification overlaps a data aperture')
     reg_bytes = 1 << max(2, (4*count-1).bit_length())
     lines += [f'  logic [{reg_bytes-1}:0][7:0] reset_regs;', f'  logic [{count-1}:0] cpu_reset_n;']
+    if count == 1:
+        # Single-CPU designs have no secondary-release CSR. Keep an explicit
+        # constant rather than creating an undriven reset register bus.
+        lines += ["  assign reset_regs = '0;"]
     if peakrdl_reset:
         lines += [
             '  soc_boot_reset_ctrl_regblock_pkg::boot_reset_ctrl__out_t reset_hwif_out;',
@@ -385,6 +395,16 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
                 lines += [f"  assign {req(packet)}.{ch}.{member} = '0;"]
         lines += [f"  assign {req(packet)}.aw.atop = '0;",
                   f"  assign {req(packet)}.w.user = '0;"]
+    if cfg["networks"].get("direct_data"):
+        # No memory-local DMA is attached yet: these deliberately exposed
+        # reverse-link initiator ports must be held inactive, not floating.
+        for sub in cfg["subsystems"]:
+            if sub["type"] != "memory":
+                continue
+            name = "m_" + sub["name"] + "_local_data_memory_dma"
+            if name not in all_ports:
+                raise ValueError("missing selected memory DMA attachment")
+            lines += [f"  assign {req(all_ports[name])} = '0;"]
     for sub in (s for s in cfg["subsystems"] if s["type"] == "peripheral"):
         for plane, endpoint in (("data", sub["data_initiator"]),
                                 ("config", sub["config_initiator"])):
@@ -431,13 +451,27 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
         elif pcie_outbound_mode and ep == 'controller_regs' and p['network'] == pcie[0]['name']+'_local_config':
             pcie_csr = next(r for r in cfg['address_map']['config']
                             if r['name'] == pcie[0]['name']+'.ctrl')
+            pcie_sram = next(r for r in cfg['address_map']['data']
+                             if r['name'] == pcie[0]['name']+'.sram')
             lines += [module('pcie_requester_axi_regs', 'u_pcie_requester_csrs', {
                 'axi_req_t':dtype(p,'req'), 'axi_rsp_t':dtype(p,'rsp'),
                 'lite_req_t':'lite_req_t', 'lite_rsp_t':'lite_resp_t',
                 'AxiIdWidth':p['id_width'],
-                'CsrBase':f"32'h{int(pcie_csr['base'],0):08x}"}, {
+                'CsrBase':f"32'h{int(pcie_csr['base'],0):08x}",
+                'EndpointPrelink':"1'b1",
+                'EndpointSramBase':f"32'h{int(pcie_sram['base'],0):08x}",
+                'EndpointSramBytes':f"32'h{int(pcie_sram['size'],0):08x}"}, {
                 'clk_i':'clk_i', 'rst_ni':'rst_ni',
                 'cfg_req_i':req(p), 'cfg_rsp_o':rsp(p),
+                # This variant has no actual OpenPCIe controller/PHY; keep
+                # all hardware status inactive, never fabricate L0 or MSE.
+                **{port:"1'b0" for port in (
+                    'ep_phy_ready_i','ep_noc_ready_i','ep_link_up_i',
+                    'ep_host_mem_enable_i','ep_host_cfg_violation_i',
+                    'ep_ltssm_l0_i')},
+                'ep_host_bar0_bus_base_i':"32'b0",
+                'ep_bar_committed_o':'',
+                'ep_ltssm_enable_o':'', 'ep_mem_ready_o':'',
                 **pcie_outbound.csr_ports()})]
         elif ep == 'controller_regs' and p['network'] == 'memory0_local_config' and real_ddr_mode:
             # Live memory controller wrapper below owns this separate Config NoC target.
@@ -590,7 +624,8 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
             cpu_dma_mode=cpu_dma_mode, pcie_host_mode=pcie_host_mode,
             pcie_outbound_mode=pcie_outbound_mode,
             ethernet_mode=ethernet_mode, ethernet_cpu_mode=ethernet_cpu_mode,
-            real_ddr_mode=real_ddr_mode)
+            real_ddr_mode=real_ddr_mode,
+            scenario_action_count=scenario_action_count)
     emit_dma_tb(cfg, fw, out, ethernet_mode=ethernet_mode)
     manifest = {'top':'soc_top','testbench':'full_chip_tb','dma_testbench':'full_chip_dma_tb',
                 'cores':count,'networks':len(nets),
@@ -731,7 +766,7 @@ def emit_dma_tb(cfg, fw, out, *, ethernet_mode=False):
     """Dedicated reset-isolated DMA-through-NoC test (no firmware preload)."""
     probe = probe_ports('cpu0_data_bfm')
     cfgprobe = probe_ports('cpu0_config_bfm', addr_bits=32, data_bits=32, id_bits=1)
-    lines = ['// CPU0 AXI BFMs drive data/config NoC manager ports during DMA-only simulation.',
+    lines = ['`timescale 1ns/1ps', '// CPU0 AXI BFMs drive data/config NoC manager ports during DMA-only simulation.',
              '// These are cocotb testbench initiators, not PCIe; CPUs are held in reset.',
              'module full_chip_dma_tb (',
              '  input logic clk_i, rst_ni,',
@@ -770,7 +805,7 @@ def emit_dma_tb(cfg, fw, out, *, ethernet_mode=False):
 def emit_tb(cfg, fw, out, *, image_prefix='gen/chip', cpu_dma_mode=False,
             pcie_host_mode=False, pcie_outbound_mode=False,
             ethernet_mode=False, ethernet_cpu_mode=False,
-            real_ddr_mode=False):
+            real_ddr_mode=False, scenario_action_count=0):
     n = len(fw['cores'])
     words = [len(fw['images'][c['name']]) for c in fw['cores']]
     max_words = max(words)
@@ -793,6 +828,19 @@ def emit_tb(cfg, fw, out, *, image_prefix='gen/chip', cpu_dma_mode=False,
         # tiny minimal RV32I mailbox bootstrap, but still strictly bounded.
         opts['timeout_cycles'] = max(opts['timeout_cycles'], 1000000 if pcie_host_mode else 400000)
         opts['phase_timeout_cycles'] = max(opts['phase_timeout_cycles'], 900000 if pcie_host_mode else 350000)
+    if scenario_action_count:
+        # Source-selected typed C firmware executes more real RV32I
+        # instructions than the hard-coded legacy two-copy routine. The
+        # passive trace on the first failed exact-head run showed three
+        # accepted allocation stages consuming ~3.6 ms; this is a bounded
+        # simulator watchdog extension, NOT an AXI/DMA timeout bypass.
+        # No normal boot, PCIe, DDR4 controller or BFM variant is affected.
+        # Preserve the source-selected action count in the compiled variant.
+        per_action_cycles = 100000
+        opts['phase_timeout_cycles'] = max(
+            opts['phase_timeout_cycles'], 350000 + per_action_cycles * scenario_action_count)
+        opts['timeout_cycles'] = max(
+            opts['timeout_cycles'], 400000 + per_action_cycles * scenario_action_count)
     probe = probe_ports()
     cfgprobe = probe_ports('cfgprobe', addr_bits=32, data_bits=32, id_bits=1)
     lines = ['`timescale 1ns/1ps', '// One boot/coordination checker shared by both simulators.',
@@ -818,7 +866,11 @@ def emit_tb(cfg, fw, out, *, image_prefix='gen/chip', cpu_dma_mode=False,
         *(['  wire rst = ~rst_n;'] if pcie_host_mode else []),
         '`ifndef COCOTB_SIM', '  always #5 clk = ~clk;',
         '  initial begin repeat (10) @(negedge clk); rst_n = 1; end', '`endif',
-        '  reg [N-1:0] hold_mask = 0;', '  initial if ($test$plusargs("HOLD_SECONDARY")) hold_mask[1] = 1;',
+        # In Cocotb modes the one authoritative clock driver is Cocotb's
+        # Clock, exactly as for the already-qualified default CPU/NoC tests.
+        # A Verilator-native SCN-2 clock made passive AXI AW/AR observations
+        # incomplete despite CPU firmware PASS; do not mix clock authorities.
+        '  reg [N-1:0] hold_mask = 0;', ('  initial if ($test$plusargs("HOLD_SECONDARY")) hold_mask[1] = 1;' if n > 1 else '  initial if ($test$plusargs("HOLD_SECONDARY")) $fatal(1, "single-CPU design has no secondary CPU to hold");'),
         '  wire [N-1:0] released, fetch_valid, sram_valid, sram_write;',
         '  wire [N*32-1:0] fetch_addr;', '  wire [N*64-1:0] sram_addr, sram_data;',
         '  wire [N*8-1:0] sram_strb;', '  wire [31:0] rom_reads, flash_reads;',

@@ -14,7 +14,7 @@ actor overlays. It contains no 3D view.
 | Regression YAML | Top modules, selected profiles, test modules and AXI report configuration | Test registration, not test execution |
 | Generated actor/monitor JSON | Real RTL, BFM, SRAM model and CSR roles per profile | Declared scope, not runtime proof |
 | slang-hier probe | Exact elaborated hierarchy for a resolved filelist | Only authoritative after a successful run |
-| slang-netlist | Bit-level driver and path tracing | Planned next integration; not yet executed against SoC |
+| slang-netlist | Bit-level driver and path tracing | Selected memory-crossbar CI is scoped; selected full-chip proof is not established |
 | hdl-kgraph | UVM class inheritance, role classification, cocotb direct DUT access | Static inference, not dynamically constructed TB topology |
 
 The diagram must never present generated/declared connectivity as verified
@@ -43,8 +43,11 @@ relationships. This is substantially more useful than porting the older
 Sv-test static parser. Direct signal accesses in cocotb are inferred, and
 dynamic constructs may be missed: preserve those confidence limitations.
 
+Run `python3 tools/regress.py chip-dma --stage files`, then set
+`chip_dma_filelist` to the exact `sources.f` path printed for that run.
+
 ~~~sh
-hdl-kgraph build -f .tools/regression/chip-dma/sources.f
+hdl-kgraph build -f "$chip_dma_filelist"
 hdl-kgraph query uvm --json > .tools/uvm-static.json
 python3 tools/design_explorer.py \
   --verification-report chip-dma=.tools/uvm-static.json \
@@ -82,9 +85,11 @@ masters; chip boot has real CPUs and disabled DMAs; chip DMA has active PULP
 iDMA engines and host BFMs at CPU0 boundaries. The same configured block
 should not be misrepresented as having identical actors in every test.
 
-This PR does not yet pin/build slang or slang-netlist, or certify the full
-generated RTL through them. Those integration checks belong in a dedicated
-toolchain validation step with reproducible version pins.
+The [Slang lint workflow](../.github/workflows/slang-lint.yml) installs a
+checksum-pinned frontend and retains diagnostics in report-only mode. The
+separate [real-netlist workflow](../.github/workflows/real-netlist.yml) builds
+the pinned slang-netlist revision and qualifies the selected memory crossbar.
+Neither substitutes for full-chip netlist proof; see [#46](https://github.com/r987r/xezim-hello-world/issues/46).
 
 ## Source-attested selected hardware comparisons
 
@@ -100,7 +105,16 @@ changes. Changed compiler contracts are separately labeled
 `compiler_source_selected_not_elaborated`; no port-level/CDC/AXI protocol
 success can be inferred from the comparison. Source archives are independently
 SHA-verified first, and modified, missing or foreign archives fail closed.
+For a combined profile, specify the parent of its printed `sources.f` via
+`--before-files-workspace` or `--after-files-workspace` on the matching side.
 These are comparison artifacts, not a second architecture dashboard.
+
+The detailed Architecture Explorer links the SHA-checked generated default
+and combined Ethernet/DDR/PCIe tops, the combined source manifest, and the
+portable compiler file order. Its bounded top RTL text diff is source review
+only. Use the selected-build comparison above to compare actual archived
+compiler contracts; neither view implies bit connectivity or runtime traffic.
+
 
 ## Genericity and future subsystems
 
@@ -195,3 +209,21 @@ You can regenerate independently with:
 python3 tools/rtl_instance_parser.py --slang .tools/bin/slang --output .tools/rtl-architecture.json
 python3 -m unittest tests.test_rtl_instance_parser -v
 ~~~
+
+## Uniform project-level connectivity diagram
+
+All projects use the same source-driven architecture diagram and searchable
+hierarchy at `projects/<project_id>/architecture.html`. The graph is derived
+from the selected project's subsystem and network declarations, rather than
+hardcoded compute/memory positions. Optional `layout.regions` hints only
+control visual grouping and never add a physical connection. FlooNoC links
+with explicit endpoints are drawn bidirectionally as declared; configuration
+fabric reachability uses the YAML endpoint list. Graph edges are **design
+contracts**, not proof of elaborated connectivity or observed transactions.
+
+The canonical legacy project's detailed generated router/RTL explorer is
+still available via the additional "detailed generated RTL" link on its
+Architecture page. Future projects get that same extra detail only after
+their own source-qualified parsed hierarchy has been published. The common
+diagram/tree UI does not change between projects merely because the
+qualification level differs.

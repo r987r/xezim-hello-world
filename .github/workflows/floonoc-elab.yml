@@ -12,6 +12,8 @@ on:
       - 'Bender.lock'
       - '.github/actions/setup-bender/**'
       - 'tools/regress.py'
+      - 'tools/run_workspace.py'
+      - 'tools/selected_rtl_provenance.py'
       - 'tools/sim_cocotb.py'
       - 'tools/axi_report.py'
       - 'tools/memory_service.py'
@@ -73,7 +75,7 @@ jobs:
         with:
           name: supernoc-real-axi-traffic
           path: |
-            .tools/regression/
+            .tools/runs/verilator/
             gen/supernoc/manifest.json
           include-hidden-files: true
           if-no-files-found: error
@@ -83,9 +85,9 @@ jobs:
         with:
           name: supernoc-axi-run-reports-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            .tools/regression/supernoc*/report.html
-            .tools/regression/supernoc*/axi-*.json*
-            .tools/regression/supernoc*/memory-operations.json
+            .tools/runs/verilator/**/report.html
+            .tools/runs/verilator/**/axi-*.json*
+            .tools/runs/verilator/**/memory-operations.json
           include-hidden-files: true
           if-no-files-found: warn
       - name: Download the checksum-verified pinned Xezim release
@@ -111,6 +113,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: xezim-floonoc-compile-probe
-          path: .tools/regression/noc-xezim/
+          path: |
+            .tools/runs/xezim/
+            gen/noc/floonoc/manifest.json
           include-hidden-files: true
           if-no-files-found: ignore

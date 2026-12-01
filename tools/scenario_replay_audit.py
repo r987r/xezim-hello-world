@@ -27,6 +27,41 @@ def _read_json(path: Path) -> dict:
     return data
 
 
+def verify_replay_input(folder: Path, target: str, *, seed: int, plan_bytes: bytes,
+                        source_revision: str, run_prefix: str) -> str:
+    """Bind one run to the CI invocation and exact already selected matrix input."""
+    try:
+        from .test_identity import load, relative_path
+        from .runtime_contract import load as load_selection
+    except ImportError:
+        from test_identity import load, relative_path
+        from runtime_contract import load as load_selection
+    identity = load(folder / "identity.json", target=target)
+    selection = load_selection(folder / "selected-test-plan.json", target=target)
+    result = _read_json(folder / "result.json")
+    path = folder / ("variant" if target == "chip-cpu-scenario" else "") / "scenario-plan.json"
+    filelist = folder / "sources.f"
+    relative = relative_path(identity)
+    plan_sha = hashlib.sha256(plan_bytes).hexdigest()
+    if (tuple(folder.parts[-4:]) != relative.parts
+            or not identity["run_id"].startswith(run_prefix)
+            or not filelist.is_file() or filelist.is_symlink()
+            or hashlib.sha256(filelist.read_bytes()).hexdigest()
+                != identity["selection"]["filelist_sha256"]
+            or result.get("target") != target or result.get("canonical_id") != relative.as_posix()
+            or identity["identity_sha256"] != result.get("identity_sha256")
+            or identity["identity_sha256"] != selection.get("identity_sha256")
+            or result.get("stage") != "all" or selection.get("stage") != "all"
+            or result.get("passed") is not True
+            or selection.get("adapter") != "scenario_dispatch_adapter"
+            or selection.get("source_revision") != source_revision
+            or selection.get("scenario_plan_sha256") != plan_sha
+            or path.is_symlink() or path.read_bytes() != plan_bytes
+            or _read_json(path).get("seed") != seed):
+        raise ReplayAuditError(f"{target}: replay selection does not match original invocation/seed")
+    return relative.as_posix()
+
+
 def audit(cpu_dir: Path, bfm_dir: Path) -> dict:
     inputs = []
     for folder, label, rel in (
@@ -80,6 +115,41 @@ def audit(cpu_dir: Path, bfm_dir: Path) -> dict:
     (cpu_raw, cpu_plan, cpu_ev, cpu_result), (bfm_raw, bfm_plan, bfm_ev, bfm_result) = inputs
     if cpu_raw != bfm_raw:
         raise ReplayAuditError("CPU/BFM resolved scenario plans differ byte-for-byte")
+    # The real CPU C source selected a full 256-bit plan SHA and wrote eight
+    # 32-bit words through the CPU-side AXI initiator. The live Cocotb
+    # checkpoint independently correlates original AW/W/B byte lanes.
+    witness = cpu_ev.get("cpu_plan_sha_axi_witness")
+    expected_witness = next((item["phys"] for item in cpu_plan.get("allocations", [])
+                             if item.get("buffer") == "src"), None)
+    if (not isinstance(witness, dict)
+            or witness.get("status") != "full_sha_observed_on_real_cpu_axi"
+            or witness.get("plan_sha256") != hashlib.sha256(cpu_raw).hexdigest()
+            or type(expected_witness) is not int
+            or witness.get("witness_phys") != hex(expected_witness + 0x1000)):
+        raise ReplayAuditError("CPU source-selected full SHA passive AXI witness missing or different")
+    if (witness.get("accepted_writes") != 8
+            or witness.get("checked_bytes") != 32
+            or witness.get("evidence") != "original_passive_axi_aw_w_b_not_firmware_self_report"
+            or witness.get("scenario_action_completion_proven") is not False):
+        raise ReplayAuditError("CPU plan SHA lacks full independently accepted AXI write coverage")
+    # New real CPU C runtime now dispatches from the selected typed SCN-C
+    # action table, not the old hardcoded sequence. Its driver-issued/done
+    # words must be independently observed as accepted CPU AXI AW/W/B,
+    # but are never substituted for DMA/NoC independent byte proof.
+    trace = cpu_ev.get("cpu_action_trace")
+    selected_ids = [a.get("action_instance_id") for a in cpu_plan.get("actions", [])]
+    if (not isinstance(trace, dict) or not selected_ids or
+            trace.get("status") != "source_selected_cpu_action_driver_observed_on_real_axi" or
+            trace.get("plan_sha256") != hashlib.sha256(cpu_raw).hexdigest() or
+            trace.get("trace_phys") != hex(expected_witness + 0x1000 + 32) or
+            trace.get("action_ids") != selected_ids or
+            trace.get("accepted_writes") != 2 * len(selected_ids) or
+            trace.get("checked_bytes") != 8 * len(selected_ids) or
+            trace.get("issued") != len(selected_ids) or
+            trace.get("driver_done") != len(selected_ids) or
+            trace.get("evidence") != "original_passive_axi_aw_w_b_driver_events_only" or
+            trace.get("hardware_completion_proven") is not False):
+        raise ReplayAuditError("real CPU selected SCN-C action dispatch AXI proof missing")
     if cpu_ev.get("cpu_result_checked") is not True:
         raise ReplayAuditError("CPU real C firmware did not prove returned bytes")
     if bfm_ev.get("independently_readback_bytes") != 64:

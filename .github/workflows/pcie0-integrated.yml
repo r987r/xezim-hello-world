@@ -3,7 +3,7 @@ name: PCIe0 integrated real bridge and generated local FlooNoC
 on:
   pull_request:
     branches: [main]
-    paths: ['dv/pcie0/**', 'tests/test_pcie*', 'tests/test_protocol_report.py', 'tools/protocol_report.py', 'tools/pcie_latency_report.py', 'tools/axi_report.py', 'tools/regress.py', 'tools/full_chip_gen.py', 'tools/chip_bootgen.py', 'tools/pcie_chip.py', 'tools/cpu_dma_firmware.py', 'config/regression.yaml', 'sw/common/test_flow.h', 'sw/dma/tests/cpu_dma_run.c', 'tests/test_test_flow*', 'tools/test_flow*', '.github/workflows/pcie0-integrated.yml']
+    paths: ['dv/pcie0/**', 'tests/test_pcie*', 'tests/test_protocol_report.py', 'tools/protocol_report.py', 'tools/pcie_latency_report.py', 'tools/axi_report.py', 'tools/regress.py', 'tools/full_chip_gen.py', 'tools/chip_bootgen.py', 'tools/pcie_chip.py', 'tools/cpu_dma_firmware.py', 'rtl/adapters/pcie_requester_axi_regs.sv', 'dv/pcie_link/endpoint_prelink_ctrl.sv', 'config/regression.yaml', 'sw/common/test_flow.h', 'sw/dma/tests/cpu_dma_run.c', 'tests/test_test_flow*', 'tools/test_flow*', '.github/workflows/pcie0-integrated.yml']
   workflow_dispatch:
 
 permissions: {contents: read}
@@ -39,24 +39,55 @@ jobs:
       - name: Validate real RTL pins, test contracts and generated endpoints
         run: |
           python3 dv/pcie0/run_rtl_smoke.py --check-pin
-          python3 -m unittest tests.test_pcie_bar_contract tests.test_pcie_diagnostic_contract tests.test_test_flow tests.test_test_flow_cross_source tests.test_pcie_tlp_trace tests.test_pcie_latency_report tests.test_protocol_report tests.test_cpu_dma_firmware -v
+          python3 -m unittest tests.test_pcie_noc_workspace tests.test_pcie_bar_contract tests.test_pcie_diagnostic_contract tests.test_test_flow tests.test_test_flow_cross_source tests.test_pcie_tlp_trace tests.test_pcie_latency_report tests.test_protocol_report tests.test_cpu_dma_firmware tests.test_pcie_endpoint_frontdoor tests.test_pcie_outbound_ownership -v
           python3 dv/pcie0/prepare_rtl.py
           python3 tools/regress.py --check-noc
           make check-generated
       - name: PCIe TLP -> PCIe0 FlooNoC -> real PULP SRAM
+        id: native-noc
         run: python3 dv/pcie0/run_noc_smoke.py
       - name: Real CPU iDMA DDR-model exchange with host PCIe BAR readback
+        id: run-pcie-host
         run: |
           python3 -m unittest tests.test_pcie_host_phase -v
           python3 tools/regress.py chip-pcie-host
+      - name: Locate the selected chip-pcie-host execution evidence
+        if: always()
+        id: pcie-host-execution
+        env:
+          SIMULATION_OUTCOME: ${{ steps.run-pcie-host.outcome }}
+        run: |
+          PYTHONPATH=tools python3 - <<'PYRUN'
+          import os
+          from pathlib import Path
+          import yaml
+          from run_workspace import selected_run_folder
+
+          root = Path.cwd()
+          name = "chip-pcie-host"
+          plan = yaml.safe_load((root / "config/regression.yaml").read_text())["tests"][name]
+          workspace = selected_run_folder(root, name, plan, stage="all")
+          if os.environ["SIMULATION_OUTCOME"] == "success" and (
+                  workspace is None or not (workspace / "result.json").is_file()):
+              raise SystemExit(f"successful {name} regression lacks canonical result")
+          if workspace is not None:
+              canonical_id = workspace.relative_to(root / ".tools/runs").as_posix()
+              with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
+                  print(f"canonical_id={canonical_id}", file=outputs)
+          PYRUN
       - name: Preserve canonical PCIe results, Cocotb XML and transaction logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: pcie0-dedicated-noc-${{ github.run_id }}
-          # Preserve result/protocol/AXI/flow provenance, not 1+ GiB of
-          # reproducible Verilator object files and precompiled headers.
-          path: .tools/regression/chip-pcie-host/
+          # Retain the existing pinned normalization preflight source (not its
+          # compiled probe). This also keeps .tools/ as the common archive
+          # root, so the unchanged host report retains runs/verilator/... .
+          path: |
+            .tools/pcie0/normalized/pcie_axi_master.v
+            ${{ steps.pcie-host-execution.outputs.canonical_id != '' && format('.tools/runs/{0}/', steps.pcie-host-execution.outputs.canonical_id) || '' }}
+            ${{ steps.native-noc.outputs.legacy_canonical_id != '' && format('.tools/runs/{0}/', steps.native-noc.outputs.legacy_canonical_id) || '' }}
+            ${{ steps.native-noc.outputs.relocated_canonical_id != '' && format('.tools/runs/{0}/', steps.native-noc.outputs.relocated_canonical_id) || '' }}
           include-hidden-files: true
           if-no-files-found: warn
 
@@ -84,12 +115,37 @@ jobs:
           make check-generated
           python3 -m unittest tests.test_test_flow tests.test_test_flow_cross_source tests.test_cpu_dma_firmware -v
       - name: Run actual CPU C and dual-DMA test using shared phase-flow reporter
+        id: run-cpu-dma
         run: python3 tools/regress.py chip-cpu-dma
-      - name: Retain real C firmware and AXI/step evidence
+      - name: Locate the selected chip-cpu-dma execution evidence
         if: always()
+        id: cpu-dma-execution
+        env:
+          SIMULATION_OUTCOME: ${{ steps.run-cpu-dma.outcome }}
+        run: |
+          PYTHONPATH=tools python3 - <<'PYRUN'
+          import os
+          from pathlib import Path
+          import yaml
+          from run_workspace import selected_run_folder
+
+          root = Path.cwd()
+          name = "chip-cpu-dma"
+          plan = yaml.safe_load((root / "config/regression.yaml").read_text())["tests"][name]
+          workspace = selected_run_folder(root, name, plan, stage="all")
+          if os.environ["SIMULATION_OUTCOME"] == "success" and (
+                  workspace is None or not (workspace / "result.json").is_file()):
+              raise SystemExit(f"successful {name} regression lacks canonical result")
+          if workspace is not None:
+              canonical_id = workspace.relative_to(root / ".tools/runs").as_posix()
+              with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
+                  print(f"canonical_id={canonical_id}", file=outputs)
+          PYRUN
+      - name: Retain real C firmware and AXI/step evidence
+        if: always() && steps.cpu-dma-execution.outputs.canonical_id != ''
         uses: actions/upload-artifact@v4
         with:
           name: cpu-c-init-run-check-flow-${{ github.run_id }}
-          path: .tools/regression/chip-cpu-dma/
+          path: ${{ format('.tools/runs/{0}/', steps.cpu-dma-execution.outputs.canonical_id) }}
           include-hidden-files: true
           if-no-files-found: warn

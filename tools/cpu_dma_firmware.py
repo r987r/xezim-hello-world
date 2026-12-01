@@ -5,11 +5,12 @@ instances and passive AXI monitors as normal full-chip verification.
 No testbench backdoor preload or duplicate RTL; only the immutable flash
 image and C-hook-enabled test configuration differ.
 
-All generated variants live in ignored .tools/regression, never tracked gen/.
+All generated variants live in the selected ignored .tools workspace, never tracked gen/.
 """
 from __future__ import annotations
 import json
 import hashlib
+import re
 import struct
 import sys
 from pathlib import Path
@@ -36,8 +37,11 @@ def compile_firmware(cfg, directory: Path, *, pcie_host_mode=False, ethernet_cpu
                      scenario_mode=False, use_generated_dma_csr=False,
                      combined_mode=False, pcie_outbound_mode=False,
                      use_config_csr_header=True, use_legacy_dma_csr=False,
-                     scenario_seed=None):
+                     scenario_seed=None, scenario_source=None,
+                     pcie_endpoint_frontdoor=False):
     directory.mkdir(parents=True, exist_ok=True)
+    if pcie_endpoint_frontdoor and not pcie_outbound_mode:
+        raise ValueError('endpoint frontdoor requires selected outbound PCIe variant')
     if pcie_outbound_mode and (not pcie_host_mode or combined_mode or ethernet_cpu_mode):
         raise ValueError('outbound requester firmware requires separate PCIe CPU variant')
     if combined_mode and not (pcie_host_mode and ethernet_cpu_mode) or (pcie_host_mode and ethernet_cpu_mode and not combined_mode):
@@ -46,11 +50,12 @@ def compile_firmware(cfg, directory: Path, *, pcie_host_mode=False, ethernet_cpu
         if pcie_host_mode or ethernet_cpu_mode:
             raise ValueError('scenario CPU mode cannot alias PCIe/Ethernet variants')
         from dv.common.scenario_dma import materialize
-        materialize(cfg, directory, scenario_seed=scenario_seed)
+        materialize(cfg, directory, scenario_seed=scenario_seed,
+                    scenario_source=scenario_source)
     mapping = {r["name"]: int(r["base"], 0)
                for r in cfg["address_map"]["data"] + cfg["address_map"]["config"]}
     if use_config_csr_header:
-        required = {"compute0.dma"}
+        required = {"compute0.dma", "boot.reset_ctrl"}
         required.update({"pcie0.ctrl"} if pcie_outbound_mode else ())
         required.update({"ethernet0.ctrl"} if ethernet_cpu_mode else ())
         if not required.issubset(mapping):
@@ -74,6 +79,7 @@ def compile_firmware(cfg, directory: Path, *, pcie_host_mode=False, ethernet_cpu
         "SOC_CPU0_SRAM": mapping["compute0.sram"],
         "SOC_CPU1_SRAM": mapping["compute1.sram"],
         "SOC_DMA0_CSR": mapping["compute0.dma"],
+        "SOC_RESET_CTRL_CSR": mapping["boot.reset_ctrl"],
         "SOC_DDR_BASE": mapping["memory0.ddr0"],
         "SOC_HBM_BASE": mapping["memory0.hbm0"],
         "SOC_MODEL_BYTES": model_bytes,
@@ -98,8 +104,24 @@ def compile_firmware(cfg, directory: Path, *, pcie_host_mode=False, ethernet_cpu
         raise ValueError("required generated production DMA CSR header missing")
     generated_dma_header_sha256 = hashlib.sha256(generated_dma_header.read_bytes()).hexdigest()
     csr_base_hash = None
+    if pcie_endpoint_frontdoor:
+        # One source: pinned SystemRDL/PeakRDL register ABI. C-only output.
+        # The generated AXI-Lite hardware is not attached yet.
+        from importlib.metadata import version
+        from tools.pcie_csrgen import VERSIONS, RDL, compile_rdl, registers, header
+        for package, expected in VERSIONS.items():
+            if version(package) != expected:
+                raise ValueError(f'PCIe endpoint frontdoor CSR generator drift: {package}')
+        selected_pcie = next(r for r in cfg["address_map"]["config"]
+                             if r["name"] == "pcie0.ctrl")
+        aperture = dict(name="pcie0.ctrl", base=mapping["pcie0.ctrl"],
+                        size=int(selected_pcie["size"], 0))
+        artifact = header(registers(compile_rdl(RDL), aperture),
+                          aperture["base"], aperture["size"])
+        (directory / "soc_pcie_ep_prelink_regs.h").write_text(artifact)
     csr_base_macros = {
         "SOC_DMA0_CSR": "SOC_CSR_COMPUTE0_DMA_BASE",
+        "SOC_RESET_CTRL_CSR": "SOC_CSR_BOOT_RESET_CTRL_BASE",
         "SOC_PCIE_CTRL": "SOC_CSR_PCIE0_CTRL_BASE",
         "SOC_ETH_CTRL": "SOC_CSR_ETHERNET0_CTRL_BASE",
     }
@@ -135,7 +157,14 @@ def compile_firmware(cfg, directory: Path, *, pcie_host_mode=False, ethernet_cpu
         emit_dma_header(directory / "csr")
     args = [require_tool("clang"),
             "--target=riscv32-unknown-elf", "-march=rv32i", "-mabi=ilp32",
-            "-Oz", "-ffunction-sections", "-ffreestanding", "-fno-builtin",
+            # SCN-C walks a source-selected typed argument graph on a real
+            # RV32I core. A full-chip timeout run proved -Oz inflated the
+            # on-chip dispatch work enough to hit a 30-minute simulation
+            # wall after only five of eight actions. Optimize just this
+            # optional firmware for latency. All production/default mode
+            # binaries retain the old -Oz ABI and code-generation settings.
+            "-O3" if scenario_mode else "-Oz",
+            "-ffunction-sections", "-ffreestanding", "-fno-builtin",
             "-fno-stack-protector", "-fno-pic", "-fno-pie",
             "-nostdlib", "-fuse-ld=lld", "-Wl,--no-relax",
             "-Wl,--build-id=none", f"-Wl,-T,{linker}",
@@ -148,7 +177,8 @@ def compile_firmware(cfg, directory: Path, *, pcie_host_mode=False, ethernet_cpu
                         else 'sw/dma/tests/scenario_dma_run.c' if scenario_mode
                         else 'sw/ethernet/tests/eth_cpu_run.c' if ethernet_cpu_mode
                         else 'sw/dma/tests/cpu_dma_run.c')),
-            *(['-I', str(directory)] if scenario_mode else []),
+            *(['-I', str(directory)] if scenario_mode or pcie_endpoint_frontdoor else []),
+            *(['-DSOC_PCIE_ENDPOINT_FRONTDOOR=1'] if pcie_endpoint_frontdoor else []),
             str(ROOT / "sw/common/memory_pool.c"),
             str(ROOT / "sw/common/memory_pattern.c"),
             str(ROOT / "sw/common/sram_pool.c"),
@@ -181,8 +211,19 @@ def compile_firmware(cfg, directory: Path, *, pcie_host_mode=False, ethernet_cpu
 def prepare(cfg, noc_manifest, noc_root, output: Path, *, pcie_host_mode=False,
             ethernet_cpu_mode=False, real_ddr_mode=False, ddr_wb_base=0, ddr_wb_adr_bits=30,
             scenario_mode=False, combined_mode=False, pcie_outbound_mode=False,
-            scenario_seed=None):
+            scenario_seed=None, scenario_source=None,
+            pcie_endpoint_frontdoor=False, image_prefix=None):
     from tools import full_chip_gen
+    # Source-only generator builds in an isolated temporary directory, but
+    # the synthesized ROM/flash filenames must be stable repository-relative
+    # paths. The default selected regression retains its original behavior.
+    if image_prefix is None:
+        image_prefix = output.relative_to(ROOT).as_posix()
+    else:
+        pattern = (r"gen/projects/" + re.escape(cfg["name"]) +
+                   r"/variants/[a-z][a-z0-9-]*/rtl")
+        if (not isinstance(image_prefix, str) or not re.fullmatch(pattern, image_prefix)):
+            raise ValueError("generator-owned firmware image path must be within the selected SoC project")
     if pcie_outbound_mode and (not pcie_host_mode or combined_mode or real_ddr_mode or ethernet_cpu_mode or scenario_mode):
         raise ValueError('outbound requester firmware requires isolated CPU PCIe mode')
     if combined_mode and (not pcie_host_mode or not ethernet_cpu_mode or not real_ddr_mode or scenario_mode):
@@ -196,8 +237,21 @@ def prepare(cfg, noc_manifest, noc_root, output: Path, *, pcie_host_mode=False,
                           ethernet_cpu_mode=ethernet_cpu_mode,
                           scenario_mode=scenario_mode, combined_mode=combined_mode,
                           pcie_outbound_mode=pcie_outbound_mode,
-                          scenario_seed=scenario_seed)
-    image_prefix = output.relative_to(ROOT).as_posix()
+                          scenario_seed=scenario_seed,
+                          scenario_source=scenario_source,
+                          pcie_endpoint_frontdoor=pcie_endpoint_frontdoor)
+    selected_scn = None
+    if scenario_mode:
+        from dv.common.scenario_dma import load_contract_from_plan
+        selected_scn = load_contract_from_plan(output / "scenario-plan.json")
+        from dv.common.action_events import parse_plan
+        selected_raw = (output / "scenario-plan.json").read_bytes()
+        selected_plan, selected_sha, _ = parse_plan(selected_raw)
+        if selected_sha != selected_scn["plan_sha256"]:
+            raise ValueError("selected action count disagrees with compiled CPU SHA")
+        action_count = len(selected_plan["actions"])
+    else:
+        action_count = 0
     # Normal generated gen/chip outputs remain byte-for-byte unchanged.
     manifest = full_chip_gen.emit(cfg, noc_manifest, noc_root, output,
                                   cpu0_run_hook=fw["hook"],
@@ -207,7 +261,8 @@ def prepare(cfg, noc_manifest, noc_root, output: Path, *, pcie_host_mode=False,
                                   ethernet_mode=ethernet_cpu_mode,
                                   ethernet_cpu_mode=ethernet_cpu_mode,
                                   real_ddr_mode=real_ddr_mode,
-                                  ddr_wb_base=ddr_wb_base, ddr_wb_adr_bits=ddr_wb_adr_bits)
+                                  ddr_wb_base=ddr_wb_base, ddr_wb_adr_bits=ddr_wb_adr_bits,
+                                  scenario_action_count=action_count)
     image = output / "flash.hex"
     additional = [f"@{HOOK_OFFSET // 8:x}"]
     blob = fw["data"]
@@ -232,8 +287,7 @@ def prepare(cfg, noc_manifest, noc_root, output: Path, *, pcie_host_mode=False,
                                   'host': 'modeled_RC_BAR_pull',
                                   'status': 'selected_not_executed'}
     if scenario_mode:
-        from dv.common.scenario_dma import load_contract_from_plan
-        contract = load_contract_from_plan(output/'scenario-plan.json')
+        contract = selected_scn
         manifest['scenario_intent'] = {'scenario_id': contract['scenario_id'],
                                        'plan_sha256': contract['plan_sha256'],
                                        'path': str(output/'scenario-plan.json'),
