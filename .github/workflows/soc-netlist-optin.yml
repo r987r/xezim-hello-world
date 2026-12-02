@@ -1,0 +1,162 @@
+name: Opt-in Design A static port proof
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/soc-netlist-optin.yml'
+  workflow_dispatch:
+
+permissions: {contents: read}
+
+concurrency:
+  group: soc-netlist-optin-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  optin-source-and-ports:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: alexforencich/verilog-pcie
+          ref: 25156a9a162c41c60f11f41590c7d006d015ae5a
+          path: .tools/verilog_pcie
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bender
+        env: {GH_TOKEN: "${{ github.token }}"}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - name: Install pinned RTL/VIP/DFII toolchains
+        run: |
+          set -euo pipefail
+          python3 -m pip install -r requirements.txt
+          python3 -m pip install 'mako==1.3.10' 'hjson==3.1.0' 'peakrdl>=1.5.0' 'peakrdl-rawheader>=0.2.8' 'peakrdl-cheader>=1.1.0'
+          python3 tools/ip_fetch.py floonoc pulp_idma litedram picorv32 serv wb2axip verilog_axi
+          python3 -m pip install -e .tools/floonoc
+          python3 - <<'PY'
+          import pathlib,re,subprocess,yaml
+          lock=yaml.safe_load(pathlib.Path("rtl/memory/ddr4/toolchain.lock.yml").read_text())["litex"]
+          assert re.fullmatch(r"[0-9a-f]{40}",lock["commit"])
+          target=pathlib.Path(".tools/litex")
+          target.parent.mkdir(parents=True,exist_ok=True)
+          for argv in (["git","init","-q",str(target)],
+                       ["git","-C",str(target),"remote","add","origin",lock["git"]],
+                       ["git","-C",str(target),"fetch","-q","--depth","1","origin",lock["commit"]],
+                       ["git","-C",str(target),"checkout","-q","--detach",lock["commit"]]):
+              subprocess.run(argv,check=True)
+          assert subprocess.check_output(["git","-C",str(target),"rev-parse","HEAD"],
+                                         text=True).strip()==lock["commit"]
+          PY
+          python3 -m pip install -e .tools/litex
+          python3 -m pip install --no-deps -e .tools/litedram
+          python3 -m pip install 'pythondata-misc-tapcfg==0.0.post517'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iverilog clang llvm lld
+      - name: Prepare and pin the exact opt-in files-only invocation
+        id: selected
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .tools/connect46-optin/inputs
+          git rev-parse HEAD > .tools/connect46-optin/checkout-commit.txt
+          python3 rtl/memory/ddr4/bringup.py generate
+          python3 dv/pcie0/run_rtl_smoke.py --check-pin
+          PYTHONPATH=tools python3 - <<'PY_SETUP'
+          import os, shutil, subprocess, sys
+          from pathlib import Path
+          import yaml
+          from combined_source_projection import PROFILE, prepared_workspace
+          from lint_rtl import verify_plan
+          from selected_rtl_provenance import selected
+
+          root = Path.cwd()
+          definition = yaml.safe_load((root / "config/regression.yaml").read_text())["tests"][PROFILE]
+          logs = root / ".tools/connect46-optin"
+
+          def prepare():
+              with (logs / "files-stage.log").open("w") as log:
+                  subprocess.run(
+                      [sys.executable, "tools/regress.py", PROFILE, "--stage", "files", "--fail-fast"],
+                      check=True, stdout=log, stderr=subprocess.STDOUT)
+
+          folder = prepared_workspace(root, definition, prepare)
+          inputs = selected(root, PROFILE, files_workspace=folder)
+          assert inputs["source_list"] == folder / "sources.f"
+          assert inputs["source_count"] == 312 and inputs["top"] == "full_chip_tb"
+          assert verify_plan(root, PROFILE, "full_chip_tb", files_workspace=folder) == inputs["source_list"]
+          for name in ("sources.f", "plan.json", "selected-rtl-manifest.json", "identity.json"):
+              shutil.copyfile(folder / name, logs / "inputs" / name)
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
+              print(f"workspace={folder.relative_to(root)}", file=out)
+          print("Verified 312 inputs from", folder.relative_to(root))
+          PY_SETUP
+      - name: Build exact full-chip slang-netlist exporter (native graph v4)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/jameshanlon/slang-netlist.git .tools/slang-netlist-source
+          # v0.12.0 exited -11 on the original attested chip-boot filelist.
+          # This exact candidate exports that input without changing the Slang
+          # frontend pin. Leave the separate memory graph pin unchanged.
+          exporter=6122956f4a6ace9986c69550d8e0ad3b7c1ead9d
+          git -C .tools/slang-netlist-source checkout --detach "$exporter"
+          test "$(git -C .tools/slang-netlist-source rev-parse HEAD)" = "$exporter"
+          printf '%s\n' "$exporter" > .tools/connect46-optin/exporter-commit.txt
+          cmake -S .tools/slang-netlist-source -B .tools/slang-netlist-build \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_DOCS=OFF -DENABLE_PY_BINDINGS=OFF
+          cmake --build .tools/slang-netlist-build -j 2 --target slang-netlist
+          test -x .tools/slang-netlist-build/tools/driver/slang-netlist
+      - name: Export and prove the two compute1 AXI-Lite bindings
+        timeout-minutes: 15
+        shell: bash
+        env:
+          FILES_WORKSPACE: ${{ steps.selected.outputs.workspace }}
+        run: |
+          set -euo pipefail
+          work=.tools/connect46-optin
+          test -s "$FILES_WORKSPACE/sources.f"
+          python3 tools/design_netlist.py --profile chip-ethernet-ddr-pcie \
+            --files-workspace "$FILES_WORKSPACE" --mode netlist --hardware-top soc_top \
+            --slang-netlist "$PWD/.tools/slang-netlist-build/tools/driver/slang-netlist" \
+            --output "$work/optin-graph.json" > "$work/export.log" 2>&1
+          python3 - <<'PY_CONTRACT'
+          import hashlib, json
+          from pathlib import Path
+
+          work = Path(".tools/connect46-optin")
+          spec = json.loads(Path("config/chip-boot-direct-port-contract.json").read_text())
+          spec["profile"] = "chip-ethernet-ddr-pcie"
+          spec["filelist_sha256"] = hashlib.sha256((work / "inputs/sources.f").read_bytes()).hexdigest()
+          (work / "optin-direct-contract.json").write_text(json.dumps(spec, indent=2) + "\n")
+          PY_CONTRACT
+          python3 tools/soc_netlist_ports.py --profile chip-ethernet-ddr-pcie \
+            --files-workspace "$FILES_WORKSPACE" --netlist "$work/optin-graph.json" \
+            --meta "$work/optin-graph.json.meta.json" --contract "$work/optin-direct-contract.json" \
+            --out "$work/optin-direct-witness.json"
+          python3 - <<'PY_CHECK'
+          import json
+          from pathlib import Path
+
+          witness = json.loads(Path(".tools/connect46-optin/optin-direct-witness.json").read_text())
+          assert witness["elaborated_top"] == "soc_top"
+          assert witness["selected_simulation_top"] == "full_chip_tb"
+          assert witness["verified_direct_port_bindings"] == 2
+          assert {check["name"]: check["connected_bit_count"] for check in witness["checks"]} == {
+              "compute1_mux_to_cpu_noc_request": 111, "compute1_cpu_noc_to_mux_response": 41,
+          }
+          PY_CHECK
+      - name: Archive the independent opt-in graph, source identity and witness
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: connect46-optin-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tools/connect46-optin/
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
