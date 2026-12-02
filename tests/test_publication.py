@@ -557,6 +557,17 @@ class PublicationTests(unittest.TestCase):
             self.assertIn('--- '+prefix+'default/rtl/soc_top.sv', diff)
             self.assertIn('+++ '+prefix+'ethernet-ddr-pcie/rtl/soc_top.sv', diff)
             self.assertIn('href="data/default-vs-combined-top.diff"', explorer)
+            # The site fixture SHA differs from both tested heads. The
+            # comparison can be shown, but only as historical artifact evidence.
+            historical = explorer.split('id="arch-historical-port-comparison"', 1)[1].split('</details>', 1)[0]
+            self.assertIn('Design A: historical elaborated top-level ports', historical)
+            self.assertIn('Default: 93 top-level port paths. Opt-in: 130.', historical)
+            self.assertIn('added 37 paths', historical)
+            self.assertIn('not the sources published on this page', historical)
+            self.assertIn('traffic or Design B', historical)
+            self.assertIn('46696675434/artifacts/15515210415', historical)
+            self.assertIn('46802889477/artifacts/15566753309', historical)
+            self.assertNotIn('PASS', historical)
             bindings=json.loads((output/'data/rtl-instance-bindings.json').read_text())
             self.assertIn('compute0.cpu', bindings)
             self.assertIn(bindings['compute0.cpu']['status'],
