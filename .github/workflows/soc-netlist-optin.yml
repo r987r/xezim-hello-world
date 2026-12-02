@@ -20,6 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
@@ -63,6 +64,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .tools/connect46-optin/inputs
+          git rev-parse HEAD > .tools/connect46-optin/checkout-commit.txt
           python3 rtl/memory/ddr4/bringup.py generate
           python3 dv/pcie0/run_rtl_smoke.py --check-pin
           PYTHONPATH=tools python3 - <<'PY_SETUP'
