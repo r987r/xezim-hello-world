@@ -46,6 +46,16 @@
 </div>
 <p class="scope-note">The variant selector changes architecture annotations; it does not elaborate a different RTL chip. Diagram connections are structural, not transaction evidence. <a href="docs/design-explorer.html">Diagram and RTL qualification</a>.</p>
 __COMBINED_SOURCE_REVIEW__
+<!-- Historical evidence is bound only to these CI artifacts, never the variant selector or published SHA. -->
+<details id="arch-historical-port-comparison" class="arch-signal-panel">
+  <summary>Design A: historical elaborated top-level ports</summary>
+  <p>Default: 93 top-level port paths. Opt-in: 130. All 93 shared paths had the same recorded directions and bit ranges; the opt-in added 37 paths, including Ethernet, PCIe and DDR-mode signals.</p>
+  <p class="muted">These two CI artifacts describe their own tested inputs, not the sources published on this page. This inventory does not qualify internal wiring, clock/reset crossings, traffic or Design B.</p>
+  <div class="actions">
+    <a href="https://github.com/r987r/xezim-hello-world/actions/runs/46696675434/artifacts/15515210415">Default chip-boot artifact (b1464adb)</a>
+    <a href="https://github.com/r987r/xezim-hello-world/actions/runs/46802889477/artifacts/15566753309">Opt-in chip-ethernet-ddr-pcie artifact (46fc7bfd)</a>
+  </div>
+</details>
 __ARCH_COMPILER_PROVENANCE__
 <details id="arch-signals" class="arch-signal-panel">
   <summary>Signal and bus inspector <span id="arch-signals-count"></span></summary>
