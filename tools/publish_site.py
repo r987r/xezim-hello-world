@@ -27,6 +27,7 @@ from markdown_it import MarkdownIt
 import yaml
 
 from axi_report import render_report
+import historical_ports
 from run_page_chrome import decorate_run_pages
 from report_transport import asset_link, compressed_assets, compress_originals, reader as capture_reader
 import project_boot_evidence as boot_evidence
@@ -53,6 +54,33 @@ FILES={'result.json','plan.json','sources.f','simulation.log','build.log','resul
 def dump(path,data):
     path.parent.mkdir(parents=True,exist_ok=True)
     path.write_text(json.dumps(data,indent=2)+'\n')
+
+
+def render_historical_ports(body, record, repository):
+    values = historical_ports.counts(record)
+    summary = (
+        f"Default: {values['default']} top-level port paths. Opt-in: {values['opt_in']}. "
+        f"{values['unchanged']} shared paths had the same recorded directions and bit ranges; "
+        f"{values['changed']} shared {'path' if values['changed'] == 1 else 'paths'} differed. "
+        f"The opt-in added {values['opt_in_only']} paths; "
+        f"{values['default_only']} paths appeared only in the default."
+    )
+    links, expiries = [], []
+    for key, label in (("default", "Default"), ("opt_in", "Opt-in")):
+        source = record[key]
+        url = f"https://github.com/{repository}/actions/runs/{source['run_id']}/attempts/{source['attempt']}"
+        links.append(f'<a href="{escape(url)}">{label} {escape(source["profile"])} CI run '
+                     f'({escape(source["tested_head"][:8])})</a>')
+        expiry = source["expires_at"]
+        instant = datetime.fromisoformat(expiry.replace('Z', '+00:00'))
+        readable = f"{instant:%B} {instant.day}, {instant:%Y at %H:%M UTC}"
+        expiries.append(f'the {label.lower()} ZIP ({source["artifact_id"]}) is scheduled to expire '
+                        f'<time datetime="{escape(expiry)}">{readable}</time>')
+    expiry_note = '; '.join(expiries) + '.'
+    expiry_note = expiry_note[0].upper() + expiry_note[1:]
+    return (body.replace('__HISTORICAL_PORT_COUNTS__', summary)
+            .replace('__HISTORICAL_PORT_LINKS__', ' '.join(links))
+            .replace('__HISTORICAL_PORT_EXPIRY__', expiry_note))
 
 
 class StripAuthRedirect(urllib.request.HTTPRedirectHandler):
@@ -2547,6 +2575,11 @@ def build(output,evidence,repository,sha,config):
                   (' Isolated checker evidence is listed separately and is not chip-design coverage.'
                    if page=='runs' and isolated_checks else '')+'</p>')+body
         if page=='explorer':
+            comparison = json.loads((ROOT / historical_ports.RECORD).read_text())
+            if comparison['schema_version'] != 1 or comparison['project'] != legacy_id:
+                raise ValueError('invalid historical Explorer comparison scope')
+            dump(output/'data/design-a-historical-ports.json', comparison)
+            body = render_historical_ports(body, comparison, 'r987r/xezim-hello-world')
             body = body.replace('__COMBINED_SOURCE_REVIEW__', combined_source_review(ROOT, output))
             body = body.replace('__ARCH_COMPILER_PROVENANCE__',
                                 architecture_compiler_links(legacy_entries, '', repository))

@@ -467,6 +467,20 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(len(data['sources'][0]['preview']),4)
         self.assertFalse(data['capture_complete'])
 
+    def test_historical_port_counts_follow_project_a_archive_projection(self):
+        record = json.loads((ROOT/site.historical_ports.RECORD).read_text())
+        template = (ROOT/'tools/templates/site_explorer.html').read_text()
+        default, opt_in = (record[key]['ports'] for key in ('default', 'opt_in'))
+        common = next(path for path in default if path in opt_in)
+        opt_in[common][0][1] += 1
+        opt_in['soc_top.receipt_fixture_only'] = [['In', 0, 0]]
+        rendered = site.render_historical_ports(template, record, 'r987r/xezim-hello-world')
+        self.assertIn('Opt-in: 131.', rendered)
+        self.assertIn('92 shared paths had the same recorded directions and bit ranges', rendered)
+        self.assertIn('1 shared path differed', rendered)
+        self.assertIn('added 38 paths', rendered)
+        self.assertIn('not the sources published on this page', rendered)
+
     def test_complete_offline_site_links_are_relative_and_exist(self):
         with tempfile.TemporaryDirectory() as tmp:
             output=Path(tmp)/'site';dataset=site.build(output,Path(tmp)/'empty','r987r/xezim-hello-world',SHA,CONFIG)
@@ -563,6 +577,11 @@ class PublicationTests(unittest.TestCase):
             self.assertIn('Design A: historical elaborated top-level ports', historical)
             self.assertIn('Default: 93 top-level port paths. Opt-in: 130.', historical)
             self.assertIn('added 37 paths', historical)
+            self.assertIn('93 shared paths had the same recorded directions and bit ranges', historical)
+            self.assertIn('0 shared paths differed', historical)
+            self.assertIn('href="data/design-a-historical-ports.json"', historical)
+            self.assertEqual(json.loads((output/'data/design-a-historical-ports.json').read_text()),
+                             json.loads((ROOT/site.historical_ports.RECORD).read_text()))
             self.assertIn('not the sources published on this page', historical)
             self.assertIn('traffic or Design B', historical)
             self.assertIn('46696675434/attempts/1', historical)

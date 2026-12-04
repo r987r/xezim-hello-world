@@ -9,8 +9,22 @@ two kinds of evidence for the default Design A `chip-boot` profile:
   `full_chip_tb`. Inventory is not a wiring verdict.
 - **Direct bit evidence:** [#322](https://github.com/r987r/xezim-hello-world/pull/322)
   checks the existing compute1 CPU mux/NoC adapter request and response
-  bindings (111 and 41 bits). Its [CI artifact](https://github.com/r987r/xezim-hello-world/actions/runs/46696675434/artifacts/15515210415)
+  bindings (111 and 41 bits). Its [original CI run](https://github.com/r987r/xezim-hello-world/actions/runs/46696675434/attempts/1)
   includes the bound contract and the original enabled directed Port-edge witnesses.
+
+The opt-in Design A `chip-ethernet-ddr-pcie` profile has its own
+[on-demand CI witness](https://github.com/r987r/xezim-hello-world/actions/runs/46802889477/attempts/1)
+for the same two bindings. It uses its own selected compiler inputs and is not a
+standing regression gate or evidence for the separate Design B project.
+
+Explorer compares immediate `soc_top` Port paths from these two historical
+exports by their recorded directions and ranges. The
+[comparison record](../config/design-a-historical-ports.json) binds each
+projection to its tested commit, run attempt, ZIP, graph and input digests.
+To verify it offline with the two original ZIPs in default/opt-in order, run
+`python tools/historical_ports.py DEFAULT.zip OPT_IN.zip`. Pages reads the
+record without downloading any CI artifacts; the original ZIPs have retention
+deadlines. The comparison does not attest current sources or internal wiring.
 
 Resolve inputs with `tools/regress.py <profile> --stage files`. For
 `chip-ethernet-ddr-pcie`, use the exact canonical workspace emitted by the

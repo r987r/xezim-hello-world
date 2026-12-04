@@ -1,0 +1,1703 @@
+{
+  "schema_version": 1,
+  "project": "xezim_soc_dv",
+  "default": {
+    "profile": "chip-boot",
+    "tested_head": "b1464adb7d951f4896d05178b3663b742009c427",
+    "run_id": 46696675434,
+    "attempt": 1,
+    "artifact_id": 15515210415,
+    "expires_at": "2027-03-01T16:53:43Z",
+    "archive_sha256": "00a59322b015cbce1c8110572dba1f976ea6f0236a96d5bff17bef275806edcd",
+    "graph_member": ".tools/connect46/chip-boot-netlist.json",
+    "graph_sha256": "e62c5511124605fba3ae9a7b517fade92c75ab6fe3b101f390e016fd10329ad5",
+    "elaborated_top": "soc_top",
+    "simulation_top": "full_chip_tb",
+    "filelist_sha256": "4d732447bc6f7464ac50960fe203941079ea88897049a91d947264ec0a7b209d",
+    "inputs_prefix": ".tools/connect46/inputs/",
+    "input_identity_sha256": "8d74baa406f0c4ef45c31f3b8eb775bdc2e38875d456a0784b71b7c0b26652d6",
+    "selected_rtl_manifest_sha256": "e1e1dced0f68b6b8736e9bf2511044f126496114f215f73cfaa0241beb2e3765",
+    "ports": {
+      "soc_top.cfgprobe_araddr": [
+        [
+          "In",
+          0,
+          31
+        ]
+      ],
+      "soc_top.cfgprobe_arburst": [
+        [
+          "In",
+          0,
+          1
+        ]
+      ],
+      "soc_top.cfgprobe_arcache": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.cfgprobe_arid": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_arlen": [
+        [
+          "In",
+          0,
+          7
+        ]
+      ],
+      "soc_top.cfgprobe_arlock": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_arprot": [
+        [
+          "In",
+          0,
+          2
+        ]
+      ],
+      "soc_top.cfgprobe_arqos": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.cfgprobe_arready": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_arregion": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.cfgprobe_arsize": [
+        [
+          "In",
+          0,
+          2
+        ]
+      ],
+      "soc_top.cfgprobe_arvalid": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_awaddr": [
+        [
+          "In",
+          0,
+          31
+        ]
+      ],
+      "soc_top.cfgprobe_awburst": [
+        [
+          "In",
+          0,
+          1
+        ]
+      ],
+      "soc_top.cfgprobe_awcache": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.cfgprobe_awid": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_awlen": [
+        [
+          "In",
+          0,
+          7
+        ]
+      ],
+      "soc_top.cfgprobe_awlock": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_awprot": [
+        [
+          "In",
+          0,
+          2
+        ]
+      ],
+      "soc_top.cfgprobe_awqos": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.cfgprobe_awready": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_awregion": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.cfgprobe_awsize": [
+        [
+          "In",
+          0,
+          2
+        ]
+      ],
+      "soc_top.cfgprobe_awvalid": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_bid": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_bready": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_bresp": [
+        [
+          "Out",
+          0,
+          1
+        ]
+      ],
+      "soc_top.cfgprobe_bvalid": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_rdata": [
+        [
+          "Out",
+          0,
+          31
+        ]
+      ],
+      "soc_top.cfgprobe_rid": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_rlast": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_rready": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_rresp": [
+        [
+          "Out",
+          0,
+          1
+        ]
+      ],
+      "soc_top.cfgprobe_rvalid": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_wdata": [
+        [
+          "In",
+          0,
+          31
+        ]
+      ],
+      "soc_top.cfgprobe_wlast": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_wready": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_wstrb": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.cfgprobe_wvalid": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.clk_i": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.dma_irq_o": [
+        [
+          "Out",
+          0,
+          0
+        ],
+        [
+          "Out",
+          1,
+          1
+        ]
+      ],
+      "soc_top.dma_irq_pending_o": [
+        [
+          "Out",
+          0,
+          0
+        ],
+        [
+          "Out",
+          1,
+          1
+        ]
+      ],
+      "soc_top.fetch_addr_o": [
+        [
+          "Out",
+          0,
+          31
+        ],
+        [
+          "Out",
+          32,
+          63
+        ]
+      ],
+      "soc_top.fetch_valid_o": [
+        [
+          "Out",
+          0,
+          0
+        ],
+        [
+          "Out",
+          1,
+          1
+        ]
+      ],
+      "soc_top.flash_reads_o": [
+        [
+          "Out",
+          0,
+          31
+        ]
+      ],
+      "soc_top.hold_mask_i": [
+        [
+          "In",
+          0,
+          1
+        ]
+      ],
+      "soc_top.probe_araddr": [
+        [
+          "In",
+          0,
+          63
+        ]
+      ],
+      "soc_top.probe_arburst": [
+        [
+          "In",
+          0,
+          1
+        ]
+      ],
+      "soc_top.probe_arcache": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.probe_arid": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.probe_arlen": [
+        [
+          "In",
+          0,
+          7
+        ]
+      ],
+      "soc_top.probe_arlock": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_arprot": [
+        [
+          "In",
+          0,
+          2
+        ]
+      ],
+      "soc_top.probe_arqos": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.probe_arready": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_arregion": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.probe_arsize": [
+        [
+          "In",
+          0,
+          2
+        ]
+      ],
+      "soc_top.probe_arvalid": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_awaddr": [
+        [
+          "In",
+          0,
+          63
+        ]
+      ],
+      "soc_top.probe_awburst": [
+        [
+          "In",
+          0,
+          1
+        ]
+      ],
+      "soc_top.probe_awcache": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.probe_awid": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.probe_awlen": [
+        [
+          "In",
+          0,
+          7
+        ]
+      ],
+      "soc_top.probe_awlock": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_awprot": [
+        [
+          "In",
+          0,
+          2
+        ]
+      ],
+      "soc_top.probe_awqos": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.probe_awready": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_awregion": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.probe_awsize": [
+        [
+          "In",
+          0,
+          2
+        ]
+      ],
+      "soc_top.probe_awvalid": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_bid": [
+        [
+          "Out",
+          0,
+          3
+        ]
+      ],
+      "soc_top.probe_bready": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_bresp": [
+        [
+          "Out",
+          0,
+          1
+        ]
+      ],
+      "soc_top.probe_bvalid": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_rdata": [
+        [
+          "Out",
+          0,
+          63
+        ]
+      ],
+      "soc_top.probe_rid": [
+        [
+          "Out",
+          0,
+          3
+        ]
+      ],
+      "soc_top.probe_rlast": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_rready": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_rresp": [
+        [
+          "Out",
+          0,
+          1
+        ]
+      ],
+      "soc_top.probe_rvalid": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_wdata": [
+        [
+          "In",
+          0,
+          63
+        ]
+      ],
+      "soc_top.probe_wlast": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_wready": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_wstrb": [
+        [
+          "In",
+          0,
+          7
+        ]
+      ],
+      "soc_top.probe_wvalid": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.released_o": [
+        [
+          "Out",
+          0,
+          0
+        ],
+        [
+          "Out",
+          1,
+          1
+        ]
+      ],
+      "soc_top.rom_reads_o": [
+        [
+          "Out",
+          0,
+          31
+        ]
+      ],
+      "soc_top.rst_ni": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.sram_addr_o": [
+        [
+          "Out",
+          0,
+          63
+        ],
+        [
+          "Out",
+          64,
+          127
+        ]
+      ],
+      "soc_top.sram_data_o": [
+        [
+          "Out",
+          0,
+          63
+        ],
+        [
+          "Out",
+          64,
+          127
+        ]
+      ],
+      "soc_top.sram_strb_o": [
+        [
+          "Out",
+          0,
+          7
+        ],
+        [
+          "Out",
+          8,
+          15
+        ]
+      ],
+      "soc_top.sram_valid_o": [
+        [
+          "Out",
+          0,
+          0
+        ],
+        [
+          "Out",
+          1,
+          1
+        ]
+      ],
+      "soc_top.sram_write_o": [
+        [
+          "Out",
+          0,
+          0
+        ],
+        [
+          "Out",
+          1,
+          1
+        ]
+      ]
+    }
+  },
+  "opt_in": {
+    "profile": "chip-ethernet-ddr-pcie",
+    "tested_head": "46fc7bfd210a62b02d5087f1c6623ce347699207",
+    "run_id": 46802889477,
+    "attempt": 1,
+    "artifact_id": 15566753309,
+    "expires_at": "2026-12-16T03:37:07Z",
+    "archive_sha256": "51faaf2a634656d1515c365e957c1d55886d7a296ca8734cbd83bf8d5f0e7d77",
+    "graph_member": "optin-graph.json",
+    "graph_sha256": "baf245a078410c33427f7cdb8d1030bc2d6667601d2cca77e55576cfdebdf17a",
+    "elaborated_top": "soc_top",
+    "simulation_top": "full_chip_tb",
+    "filelist_sha256": "097775989f5c24f7730626dbf16f341d9e86ef753f25f864f0fd6a9156f98a1d",
+    "inputs_prefix": "inputs/",
+    "input_identity_sha256": "9c69482b95274feb6cacf494f983a756869e6e5a30c6b0319b95e93f5d773cbb",
+    "selected_rtl_manifest_sha256": "ec3cc33bc75097976878aa54728ceac88d662a255262b58ab0e03155636797e9",
+    "ports": {
+      "soc_top.cfgprobe_araddr": [
+        [
+          "In",
+          0,
+          31
+        ]
+      ],
+      "soc_top.cfgprobe_arburst": [
+        [
+          "In",
+          0,
+          1
+        ]
+      ],
+      "soc_top.cfgprobe_arcache": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.cfgprobe_arid": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_arlen": [
+        [
+          "In",
+          0,
+          7
+        ]
+      ],
+      "soc_top.cfgprobe_arlock": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_arprot": [
+        [
+          "In",
+          0,
+          2
+        ]
+      ],
+      "soc_top.cfgprobe_arqos": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.cfgprobe_arready": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_arregion": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.cfgprobe_arsize": [
+        [
+          "In",
+          0,
+          2
+        ]
+      ],
+      "soc_top.cfgprobe_arvalid": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_awaddr": [
+        [
+          "In",
+          0,
+          31
+        ]
+      ],
+      "soc_top.cfgprobe_awburst": [
+        [
+          "In",
+          0,
+          1
+        ]
+      ],
+      "soc_top.cfgprobe_awcache": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.cfgprobe_awid": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_awlen": [
+        [
+          "In",
+          0,
+          7
+        ]
+      ],
+      "soc_top.cfgprobe_awlock": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_awprot": [
+        [
+          "In",
+          0,
+          2
+        ]
+      ],
+      "soc_top.cfgprobe_awqos": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.cfgprobe_awready": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_awregion": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.cfgprobe_awsize": [
+        [
+          "In",
+          0,
+          2
+        ]
+      ],
+      "soc_top.cfgprobe_awvalid": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_bid": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_bready": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_bresp": [
+        [
+          "Out",
+          0,
+          1
+        ]
+      ],
+      "soc_top.cfgprobe_bvalid": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_rdata": [
+        [
+          "Out",
+          0,
+          31
+        ]
+      ],
+      "soc_top.cfgprobe_rid": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_rlast": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_rready": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_rresp": [
+        [
+          "Out",
+          0,
+          1
+        ]
+      ],
+      "soc_top.cfgprobe_rvalid": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_wdata": [
+        [
+          "In",
+          0,
+          31
+        ]
+      ],
+      "soc_top.cfgprobe_wlast": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_wready": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.cfgprobe_wstrb": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.cfgprobe_wvalid": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.clk_i": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.completer_id": [
+        [
+          "In",
+          0,
+          15
+        ]
+      ],
+      "soc_top.ddr_init_mode_i": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.ddr_negative_mode_i": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.dma_irq_o": [
+        [
+          "Out",
+          0,
+          0
+        ],
+        [
+          "Out",
+          1,
+          1
+        ]
+      ],
+      "soc_top.dma_irq_pending_o": [
+        [
+          "Out",
+          0,
+          0
+        ],
+        [
+          "Out",
+          1,
+          1
+        ]
+      ],
+      "soc_top.eth_bad_fcs_o": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.eth_drop_o": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.eth_irq_o": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.eth_tx_failed_o": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.fetch_addr_o": [
+        [
+          "Out",
+          0,
+          31
+        ],
+        [
+          "Out",
+          32,
+          63
+        ]
+      ],
+      "soc_top.fetch_valid_o": [
+        [
+          "Out",
+          0,
+          0
+        ],
+        [
+          "Out",
+          1,
+          1
+        ]
+      ],
+      "soc_top.flash_reads_o": [
+        [
+          "Out",
+          0,
+          31
+        ]
+      ],
+      "soc_top.gmii_rx_clk": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.gmii_rx_dv": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.gmii_rx_er": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.gmii_rx_rst": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.gmii_rxd": [
+        [
+          "In",
+          0,
+          7
+        ]
+      ],
+      "soc_top.gmii_tx_clk": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.gmii_tx_en": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.gmii_tx_er": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.gmii_tx_rst": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.gmii_txd": [
+        [
+          "Out",
+          0,
+          7
+        ]
+      ],
+      "soc_top.hold_mask_i": [
+        [
+          "In",
+          0,
+          1
+        ]
+      ],
+      "soc_top.max_payload_size": [
+        [
+          "In",
+          0,
+          2
+        ]
+      ],
+      "soc_top.pcie_sram_last_read_addr": [
+        [
+          "Out",
+          0,
+          63
+        ]
+      ],
+      "soc_top.pcie_sram_last_write_addr": [
+        [
+          "Out",
+          0,
+          63
+        ]
+      ],
+      "soc_top.pcie_sram_read_count": [
+        [
+          "Out",
+          0,
+          31
+        ]
+      ],
+      "soc_top.pcie_sram_write_count": [
+        [
+          "Out",
+          0,
+          31
+        ]
+      ],
+      "soc_top.probe_araddr": [
+        [
+          "In",
+          0,
+          63
+        ]
+      ],
+      "soc_top.probe_arburst": [
+        [
+          "In",
+          0,
+          1
+        ]
+      ],
+      "soc_top.probe_arcache": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.probe_arid": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.probe_arlen": [
+        [
+          "In",
+          0,
+          7
+        ]
+      ],
+      "soc_top.probe_arlock": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_arprot": [
+        [
+          "In",
+          0,
+          2
+        ]
+      ],
+      "soc_top.probe_arqos": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.probe_arready": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_arregion": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.probe_arsize": [
+        [
+          "In",
+          0,
+          2
+        ]
+      ],
+      "soc_top.probe_arvalid": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_awaddr": [
+        [
+          "In",
+          0,
+          63
+        ]
+      ],
+      "soc_top.probe_awburst": [
+        [
+          "In",
+          0,
+          1
+        ]
+      ],
+      "soc_top.probe_awcache": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.probe_awid": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.probe_awlen": [
+        [
+          "In",
+          0,
+          7
+        ]
+      ],
+      "soc_top.probe_awlock": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_awprot": [
+        [
+          "In",
+          0,
+          2
+        ]
+      ],
+      "soc_top.probe_awqos": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.probe_awready": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_awregion": [
+        [
+          "In",
+          0,
+          3
+        ]
+      ],
+      "soc_top.probe_awsize": [
+        [
+          "In",
+          0,
+          2
+        ]
+      ],
+      "soc_top.probe_awvalid": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_bid": [
+        [
+          "Out",
+          0,
+          3
+        ]
+      ],
+      "soc_top.probe_bready": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_bresp": [
+        [
+          "Out",
+          0,
+          1
+        ]
+      ],
+      "soc_top.probe_bvalid": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_rdata": [
+        [
+          "Out",
+          0,
+          63
+        ]
+      ],
+      "soc_top.probe_rid": [
+        [
+          "Out",
+          0,
+          3
+        ]
+      ],
+      "soc_top.probe_rlast": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_rready": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_rresp": [
+        [
+          "Out",
+          0,
+          1
+        ]
+      ],
+      "soc_top.probe_rvalid": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_wdata": [
+        [
+          "In",
+          0,
+          63
+        ]
+      ],
+      "soc_top.probe_wlast": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_wready": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.probe_wstrb": [
+        [
+          "In",
+          0,
+          7
+        ]
+      ],
+      "soc_top.probe_wvalid": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.released_o": [
+        [
+          "Out",
+          0,
+          0
+        ],
+        [
+          "Out",
+          1,
+          1
+        ]
+      ],
+      "soc_top.rom_reads_o": [
+        [
+          "Out",
+          0,
+          31
+        ]
+      ],
+      "soc_top.rst_ni": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.rx_req_tlp_data": [
+        [
+          "In",
+          0,
+          63
+        ]
+      ],
+      "soc_top.rx_req_tlp_eop": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.rx_req_tlp_hdr": [
+        [
+          "In",
+          0,
+          127
+        ]
+      ],
+      "soc_top.rx_req_tlp_ready": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.rx_req_tlp_sop": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.rx_req_tlp_valid": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.sram_addr_o": [
+        [
+          "Out",
+          0,
+          63
+        ],
+        [
+          "Out",
+          64,
+          127
+        ]
+      ],
+      "soc_top.sram_data_o": [
+        [
+          "Out",
+          0,
+          63
+        ],
+        [
+          "Out",
+          64,
+          127
+        ]
+      ],
+      "soc_top.sram_strb_o": [
+        [
+          "Out",
+          0,
+          7
+        ],
+        [
+          "Out",
+          8,
+          15
+        ]
+      ],
+      "soc_top.sram_valid_o": [
+        [
+          "Out",
+          0,
+          0
+        ],
+        [
+          "Out",
+          1,
+          1
+        ]
+      ],
+      "soc_top.sram_write_o": [
+        [
+          "Out",
+          0,
+          0
+        ],
+        [
+          "Out",
+          1,
+          1
+        ]
+      ],
+      "soc_top.status_error_cor": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.status_error_uncor": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.tx_cpl_tlp_data": [
+        [
+          "Out",
+          0,
+          63
+        ]
+      ],
+      "soc_top.tx_cpl_tlp_eop": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.tx_cpl_tlp_hdr": [
+        [
+          "Out",
+          0,
+          127
+        ]
+      ],
+      "soc_top.tx_cpl_tlp_ready": [
+        [
+          "In",
+          0,
+          0
+        ]
+      ],
+      "soc_top.tx_cpl_tlp_sop": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ],
+      "soc_top.tx_cpl_tlp_strb": [
+        [
+          "Out",
+          0,
+          1
+        ]
+      ],
+      "soc_top.tx_cpl_tlp_valid": [
+        [
+          "Out",
+          0,
+          0
+        ]
+      ]
+    }
+  }
+}
