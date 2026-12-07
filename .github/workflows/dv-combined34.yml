@@ -86,7 +86,7 @@ jobs:
         with: {python-version: '3.12'}
       - name: Install configuration parser and C toolchain
         run: |
-          python3 -m pip install 'PyYAML==6.0.3'
+          python3 -m pip install -r requirements.txt
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang llvm lld
       - name: Verify selected config, C ABI and independent evidence contract

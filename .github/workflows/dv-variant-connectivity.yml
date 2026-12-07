@@ -9,6 +9,7 @@ on:
       - 'tools/selected_preprocessor.py'
       - 'tools/sim_cocotb.py'
       - 'tests/test_selected_preprocessor.py'
+      - 'requirements.txt'
       - 'tests/test_design_explorer.py'
       - 'tools/selected_rtl_provenance.py'
       - 'tools/full_chip_gen.py'
@@ -34,7 +35,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
-      - run: python3 -m pip install 'PyYAML==6.0.3'
+      - run: python3 -m pip install -r requirements.txt
       - name: Check default/opt-in source manifest/NoC/monitor truth
         run: python3 -m unittest tests.test_variant_connectivity tests.test_design_explorer tests.test_selected_rtl_archive tests.test_selected_variant_diff -v
       - name: Check Python syntax for new selected-variant catalog
