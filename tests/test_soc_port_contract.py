@@ -172,5 +172,31 @@ class GeneratedSocPortContractTests(unittest.TestCase):
         self.assertEqual(len([row for row in spec["links"] if row["protocol"] == "pcie-tlp"]), 17)
 
 
+class SourceReviewAttachmentArchiveTests(unittest.TestCase):
+    def test_archives_exact_selected_actor_manifest_with_original_plan_identity(self):
+        import hashlib
+        from unittest.mock import patch
+        from soc_port_contract import archive_source_review
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "config").mkdir()
+            (root / "config/soc.yaml").write_text("name: example\n")
+            selected = root / "selected"
+            selected.mkdir()
+            chip = (ROOT / "gen/chip/manifest.json").read_bytes()
+            (selected / "manifest.json").write_bytes(chip)
+            (selected / "plan.json").write_text(json.dumps({"report": {
+                "address_map": {"config": "config/soc.yaml"},
+                "axi": {"actors": "selected/manifest.json"}}}))
+            with patch("soc_port_contract.selected", return_value={"source_list": selected / "sources.f",
+                       "plan_sha256": "a" * 64, "filelist_sha256": "b" * 64}):
+                result = archive_source_review(root, "chip-boot", root / "evidence")
+            document = result["documents"]["chip_manifest"]
+            self.assertEqual(document["source_path"], "selected/manifest.json")
+            self.assertEqual(document["sha256"], hashlib.sha256(chip).hexdigest())
+            self.assertEqual((root / "evidence" / document["archive_path"]).read_bytes(), chip)
+            self.assertEqual(result["filelist_sha256"], "b" * 64)
+
+
 if __name__ == "__main__":
     unittest.main()

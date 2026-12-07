@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import sys
+import tempfile
 import types
 import unittest
 from unittest.mock import patch
@@ -12,7 +13,10 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import selected_negative_replay as replay
+from design_netlist import _compiler_args
+from selected_preprocessor import context_sha256, verify_metadata_context
 from soc_netlist_negatives import CASES, DEFAULT_CASES, mutate_top, replace_filelist
+from tests.test_selected_preprocessor import compiler_context_fixture, fixture_runner_pin
 
 
 def encoded(value):
@@ -21,6 +25,9 @@ def encoded(value):
 
 class NegativeArchiveTests(unittest.TestCase):
     def setUp(self):
+        pin = fixture_runner_pin()
+        pin.start()
+        self.addCleanup(pin.stop)
         self.profile = getattr(self, "PROFILE", "chip-boot")
         self.names = getattr(self, "CASE_NAMES", DEFAULT_CASES)
         self.prefix = ".tools/connect46/rtl-negatives/"
@@ -33,18 +40,21 @@ class NegativeArchiveTests(unittest.TestCase):
                     "\n".join(CASES[n].before for n in DEFAULT_CASES) + "\nendmodule\n").encode()
         source_sha = {self.top_name: replay._sha(self.top)}
         sources = [self.root + "/" + self.top_name]
-        self.filelist = ("+define+SELECTED\n" + sources[0] + "\n").encode()
-        self.plan = {"sources": sources, "top": "full_chip_tb"}
+        self.filelist = ("+define+SELECTED=1\n" + sources[0] + "\n").encode()
+        self.plan = {"sources": sources, "top": "full_chip_tb", "engine": "cocotb-verilator",
+                     "defines": ["SELECTED=1"]}
         self.netbin = self.root + "/.tools/slang-netlist-build/tools/driver/slang-netlist"
         self.repbin = self.root + "/.tools/slang-netlist-build/tools/report/slang-report"
-        self.params = {"ProbeEnable": "1'b0"}
+        self.context = compiler_context_fixture(self.plan)
+        self.context.update(plan_text=encoded(self.plan).decode(), plan_sha256=replay._sha(encoded(self.plan)),
+                            filelist_sha256=replay._sha(self.filelist))
+        context_digest = context_sha256(self.context)
+        self.params = {"ProbeEnable": "1'b0" if self.profile == replay.COMBINED else "1'b1"}
         self.ast = {"kind": "Parameter", "name": "ProbeEnable", "type": "bit",
-                    "isLocal": False, "isPort": True, "value": "1'b0"}
-        base = ["--timescale", "1ns/1ps", "--relax-enum-conversions",
-                "-Wno-error=multiple-always-assigns", "--top", "soc_top", "-f",
-                self.root + "/.tools/runs/example/sources.f"]
-        query = [self.repbin, *base]
-        query[query.index("--top") + 1] = "full_chip_tb"
+                    "isLocal": False, "isPort": True, "value": self.params["ProbeEnable"]}
+        self.source_list = Path(self.root + "/.tools/runs/example/sources.f")
+        hardware_command = _compiler_args(self.netbin, "soc_top", self.source_list, context=self.context)
+        query = _compiler_args(self.repbin, "full_chip_tb", self.source_list, context=self.context)
         query += ["--ast-json", self.root + "/.tools/connect46/graph.parameter-ProbeEnable.json",
                   "--scope", "full_chip_tb.dut.ProbeEnable"]
         parameter_source = {
@@ -52,6 +62,7 @@ class NegativeArchiveTests(unittest.TestCase):
             "top_source": self.top_name, "top_source_sha256": source_sha[self.top_name],
             "filelist_sha256": replay._sha(self.filelist), "plan_sha256": replay._sha(encoded(self.plan)),
             "parameters_sha256": replay._sha(json.dumps(self.params, sort_keys=True, separators=(",", ":")).encode()),
+            "effective_compiler_context_sha256": context_digest,
             "queries": [{"name": "ProbeEnable", "command": query,
                          "output": "graph.parameter-ProbeEnable.json", "output_sha256": replay._sha(encoded(self.ast))}],
         }
@@ -61,9 +72,14 @@ class NegativeArchiveTests(unittest.TestCase):
                      "evidence": "original_selected_sources_not_elaborated_or_wired"}
         self.metadata = {**selection, "evidence": "elaborated_slang_netlist_inputs_attested",
                          "output_sha256": "c" * 64, "parameter_scope": "selected_simulation_instance",
+                         "mode": "netlist", "hardware_only_elaboration": True,
+                         "elaborated_top": "soc_top", "selected_simulation_top": "full_chip_tb",
+                         "output": self.root + "/.tools/connect46/graph.json",
+                         "effective_compiler_context": copy.deepcopy(self.context),
                          "parameter_overrides": self.params, "selected_parameter_source": parameter_source,
-                         "command": [self.netbin, *base, "-GProbeEnable=1'b0", "--threads", "1",
+                         "command": [*hardware_command, "-GProbeEnable=" + self.params["ProbeEnable"], "--threads", "1",
                                      "--save-netlist", self.root + "/.tools/connect46/graph.json"]}
+        verify_metadata_context(self.metadata, selection={**selection, "plan": self.plan})
         self.manifest = {"source_sha256": source_sha, "source_count": 1, "compiled_top": "full_chip_tb",
                          "selected_soc_top": self.top_name, "include_headers_sha256": {"rtl/types.svh": "d" * 64}}
         self.contract = {"schema_version": 3, "links": [
@@ -105,6 +121,7 @@ class NegativeArchiveTests(unittest.TestCase):
                        "original_selection": selection, "unchanged_include_headers_sha256": self.manifest["include_headers_sha256"],
                        "producer": {"netlist_binary": self.netbin, "report_binary": self.repbin,
                                     "netlist_binary_sha256": "a" * 64, "report_binary_sha256": "b" * 64},
+                       "effective_compiler_context": copy.deepcopy(self.context),
                        "parameter_overrides": self.params, "selected_parameter_source": negative_parameters,
                        "cases": []}
         for name in self.names:
@@ -152,11 +169,19 @@ class NegativeArchiveTests(unittest.TestCase):
             return value
 
     def test_valid_final_archive_rehashes_and_reproves_every_required_case(self):
+        from soc_netlist_ports import verified_parameters
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            for query in self.metadata["selected_parameter_source"]["queries"]:
+                (directory / query["output"]).write_bytes(encoded(self.ast))
+            selected = {**self.report["original_selection"], "source_list": self.source_list, "plan": self.plan}
+            self.assertEqual(verified_parameters(self.metadata, directory, selected), self.params)
         value = self.run_archive()
         self.assertEqual(value["reverified_case_count"], 4)
         self.assertEqual(value["requested_cases"], list(DEFAULT_CASES))
         self.assertFalse(value["cdc_qualified"])
         self.assertFalse(value["runtime_traffic_observed"])
+        self.assertEqual(value["effective_compiler_context_sha256"], context_sha256(self.context))
         self.assertTrue(all(row["claimed_proof_sha256"] for row in value["cases"]))
 
     def test_archive_root_prefix_does_not_change_original_compiler_coordinates(self):
@@ -199,17 +224,41 @@ class NegativeArchiveTests(unittest.TestCase):
             self.reset()
             if kind == "binary":self.report["producer"]["netlist_binary_sha256"] = "f" * 64
             elif kind == "patch":self.entries[self.parent + "exporter.patch"] += b"changed"
-            elif kind == "parameter":self.report["parameter_overrides"] = {"ProbeEnable": "1'b1"}
+            elif kind == "parameter":self.report["parameter_overrides"] = {"ProbeEnable": "1'b0"}
             elif kind == "header":self.report["unchanged_include_headers_sha256"] = {}
             else:self.entries[self.parent + "inputs/plan.json"] = encoded({**self.plan, "top": "foreign"})
             with self.subTest(kind=kind), self.assertRaises(ValueError):self.run_archive()
 
     def test_parameter_AST_must_agree_even_when_its_claimed_hash_is_updated(self):
         query = self.report["selected_parameter_source"]["queries"][0]
-        raw = encoded({**self.ast, "value": "1'b1"})
+        raw = encoded({**self.ast, "value": "1'b0"})
         self.entries[self.prefix + "original/" + query["output"]] = raw
         query["output_sha256"] = replay._sha(raw)
         with self.assertRaises(ValueError):self.run_archive()
+
+    def test_effective_context_digest_and_all_compiler_defines_are_bound(self):
+        for kind in ("context", "digest", "query_define", "case_define"):
+            self.reset()
+            if kind == "context":
+                self.report["effective_compiler_context"]["additional_defines"].pop("COCOTB_SIM")
+            elif kind == "digest":
+                self.report["selected_parameter_source"]["effective_compiler_context_sha256"] = "f" * 64
+            elif kind == "query_define":
+                self.report["selected_parameter_source"]["queries"][0]["command"].remove("-DCOCOTB_SIM=1")
+            else:
+                row = self.report["cases"][0]
+                row["command"].remove("-DCOCOTB_SIM=1")
+                self.entries[self.prefix + row["name"] + "/mutation.json"] = encoded(row)
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                self.run_archive()
+
+    def test_old_context_free_receipt_is_not_accepted(self):
+        for document in (self.metadata, self.report):
+            document.pop("effective_compiler_context")
+            document["selected_parameter_source"].pop("effective_compiler_context_sha256")
+        self.entries[self.prefix + "original/netlist.meta.json"] = encoded(self.metadata)
+        with self.assertRaisesRegex(ValueError, "effective compiler context"):
+            self.run_archive()
 
     def test_command_flag_drift_and_fresh_semantic_disagreement_rejected(self):
         row = self.report["cases"][0];row["command"].append("-GProbeEnable=1'b1")
@@ -235,6 +284,7 @@ class SemanticReplayTests(unittest.TestCase):
         fixture.PROFILE = replay.COMBINED
         fixture.CASE_NAMES = ("cross_domain_clock",)
         fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
         value = fixture.run_archive()
         self.assertEqual(value["requested_cases"], ["cross_domain_clock"])
         self.assertEqual(value["reverified_case_count"], 1)

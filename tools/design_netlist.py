@@ -15,14 +15,18 @@ import shutil
 import subprocess
 
 from selected_rtl_provenance import selected, public_fields
+from selected_preprocessor import effective_compiler_context, verify_context, context_sha256
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _compiler_args(executable: str, top: str, source_list: Path) -> list[str]:
-    return [executable, "--timescale", "1ns/1ps", "--relax-enum-conversions",
+def _compiler_args(executable: str, top: str, source_list: Path, *, context=None) -> list[str]:
+    args = [executable, "--timescale", "1ns/1ps", "--relax-enum-conversions",
             "-Wno-error=multiple-always-assigns", "--top", top,
             "-f", str(source_list)]
+    if context is not None:
+        args += [f"-D{name}={value}" for name, value in sorted(verify_context(context).items())]
+    return args
 
 
 def _sram_warnings(stderr: str) -> list[str]:
@@ -38,14 +42,18 @@ def _sram_warnings(stderr: str) -> list[str]:
 
 
 def _hardware_parameters(root: Path, attested: dict, top_path: str,
-                         output: Path, report_binary: str) -> tuple[dict, dict]:
+                         output: Path, report_binary: str, *, context=None) -> tuple[dict, dict]:
     """Query the selected simulation instance's evaluated port parameters.
 
     Only declaration names are read from the supported generated top header.
     Slang evaluates values in the selected testbench's dut using its ORIGINAL filelist,
-    defines and parameter bindings. Neither defaults nor firmware mode names
+    source-qualified effective simulator defines and parameter bindings. Neither defaults nor firmware mode names
     substitute for the compiler's result. An unfamiliar header fails closed.
     """
+    context = effective_compiler_context(root, attested) if context is None else context
+    verify_context(context, filelist_sha256=attested["filelist_sha256"])
+    if context["plan_sha256"] != attested["plan_sha256"]:
+        raise ValueError("parameter context differs from selected plan")
     source = root / top_path
     raw = source.read_bytes()
     if hashlib.sha256(raw).hexdigest() != attested["selected_source_sha256"][top_path]:
@@ -80,6 +88,7 @@ def _hardware_parameters(root: Path, attested: dict, top_path: str,
         "top_source_sha256": attested["selected_source_sha256"][top_path],
         "filelist_sha256": attested["filelist_sha256"],
         "plan_sha256": attested["plan_sha256"],
+        "effective_compiler_context_sha256": context_sha256(context),
         "queries": [],
     }
     if not names:
@@ -92,7 +101,7 @@ def _hardware_parameters(root: Path, attested: dict, top_path: str,
     for name in names:
         report = output.with_name(output.name + ".parameter-" + name + ".json")
         report.unlink(missing_ok=True)
-        command = _compiler_args(executable, attested["top"], attested["source_list"])
+        command = _compiler_args(executable, attested["top"], attested["source_list"], context=context)
         command += ["--ast-json", str(report), "--scope", parameter_source["instance"] + "." + name]
         run = subprocess.run(command, cwd=root, capture_output=True, text=True,
                              timeout=600, check=False)
@@ -163,10 +172,11 @@ def analyze(root: Path, profile: str, mode: str, output: Path,
     for stale in (stdout_log, stderr_log, meta_path):
         if stale.exists():
             stale.unlink()
+    context = effective_compiler_context(root, attested)
     parameters, parameter_source = {}, None
     if hardware_top is not None:
         parameters, parameter_source = _hardware_parameters(
-            root, attested, selected_tops[0], output, report_binary)
+            root, attested, selected_tops[0], output, report_binary, context=context)
     # Pinned third-party tech_cells_generic includes modules without local
     # timescale declarations. Slang requires a deterministic default in a
     # mixed-timescale compilation. This is an explicit compiler input, NOT
@@ -180,7 +190,7 @@ def analyze(root: Path, profile: str, mode: str, output: Path,
     # Pinned tech_cells_generic tc_sram uses overlapping whole-array reset
     # and dynamic part-select writes. Retain a visible WARNING for this
     # specific upstream source and reject the diagnostic elsewhere.
-    args = _compiler_args(executable, elaborated_top, source_list)
+    args = _compiler_args(executable, elaborated_top, source_list, context=context)
     args += [f"-G{name}={value}" for name, value in sorted(parameters.items())]
     if mode == "netlist":
         if hardware_top is not None:
@@ -229,7 +239,8 @@ def analyze(root: Path, profile: str, mode: str, output: Path,
         output.unlink()
         raise ValueError(f"{mode}: unexpected top-level output")
     try:
-        unchanged = selected(root, profile, files_workspace=files_workspace) == attested
+        unchanged = (selected(root, profile, files_workspace=files_workspace) == attested
+                     and effective_compiler_context(root, attested) == context)
     except ValueError:
         output.unlink()
         raise
@@ -244,6 +255,7 @@ def analyze(root: Path, profile: str, mode: str, output: Path,
                                 else "selected_simulation_top"),
             "parameter_overrides": parameters,
             "selected_parameter_source": parameter_source,
+            "effective_compiler_context": context,
             "output_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
             "evidence": "elaborated_slang_netlist_inputs_attested",
             "output": str(output), "command": args,

@@ -17,6 +17,10 @@ on:
       - 'tools/real_netlist_contract.py'
       - 'tools/signal_paths.py'
       - 'tools/design_netlist.py'
+      - 'tools/selected_preprocessor.py'
+      - 'tools/sim_cocotb.py'
+      - 'tests/test_selected_preprocessor.py'
+      - 'tests/test_design_netlist.py'
       - 'toolchains/patches/slang-netlist-port-coordinates.patch'
       - 'tests/test_soc_port_contract.py'
       - 'tests/test_port_bit_evidence.py'
@@ -49,6 +53,11 @@ on:
       - 'tools/publish_site.py'
       - 'tools/compare_selected_elaboration.py'
       - 'tools/selected_negative_replay.py'
+      - 'tools/selected_diff_examples.py'
+      - 'tools/selected_width_example.py'
+      - 'tests/test_selected_diff_examples.py'
+      - 'tests/test_selected_width_example.py'
+      - 'tests/fixtures/selected-diff-examples/**'
       - 'tools/templates/site_explorer.html'
       - 'tests/test_compare_selected_elaboration.py'
       - 'tests/test_selected_negative_replay.py'
@@ -86,6 +95,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m pip install -r requirements.txt
+          python3 -m pip install 'cocotb==1.9.2'
           python3 -m pip install -c toolchains/idma-constraints.txt 'mako==1.3.10' 'hjson==3.1.0' 'peakrdl>=1.5.0' 'peakrdl-rawheader>=0.2.8' 'peakrdl-cheader>=1.1.0'
           python3 tools/ip_fetch.py floonoc pulp_idma litedram picorv32 serv wb2axip verilog_axi
           python3 -m pip install -e .tools/floonoc
@@ -107,7 +117,7 @@ jobs:
           python3 -m pip install --no-deps -e .tools/litedram
           python3 -m pip install 'pythondata-misc-tapcfg==0.0.post517'
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends iverilog clang llvm lld
+          sudo apt-get install -y --no-install-recommends iverilog clang llvm lld verilator
       - name: Prepare and pin the exact opt-in files-only invocation
         id: selected
         shell: bash
@@ -192,7 +202,7 @@ jobs:
             --files-workspace "$FILES_WORKSPACE" --netlist "$work/optin-graph.json" \
             --meta "$work/optin-graph.json.meta.json" --contract "$work/optin-direct-contract.json" \
             --out "$work/optin-direct-witness.json" --run-negatives
-      - name: Inventory actual selected internal DFI symbols with the paired frontend
+      - name: Prove selected internal DFI aliases with original graph and paired frontend
         timeout-minutes: 12
         shell: bash
         env:
@@ -205,7 +215,7 @@ jobs:
             --meta .tools/connect46-optin/optin-graph.json.meta.json \
             --witness .tools/connect46-optin/optin-direct-witness.json \
             --slang-report "$PWD/.tools/slang-netlist-build/tools/report/slang-report" \
-            --out .tools/connect46-optin/dfi-symbol-inventory.json
+            --out .tools/connect46-optin/dfi-inventory.json
       - name: Re-export the selected foreign-clock negative without an approved crossing
         timeout-minutes: 15
         shell: bash
@@ -248,7 +258,7 @@ jobs:
       - name: Test original archive replay and semantic comparison
         run: |
           python3 -m pip install -r requirements.txt -r csr/requirements.txt
-          python3 -m unittest tests.test_compare_selected_elaboration tests.test_selected_negative_replay tests.test_selected_variant_diff -v
+          python3 -m unittest tests.test_compare_selected_elaboration tests.test_selected_negative_replay tests.test_selected_variant_diff tests.test_selected_preprocessor -v
       - name: Reprove both exact-head original graphs and all actual RTL negatives
         env:
           GH_TOKEN: ${{ github.token }}
@@ -271,10 +281,16 @@ jobs:
           cp "$candidate" .tools/bin/slang
           chmod +x .tools/bin/slang
           python3 tools/rtl_instance_parser.py --slang .tools/bin/slang --output .tools/rtl-architecture.json
+      - name: Verify separate compiler-width and historical source-pin comparison examples
+        run: |
+          python3 -m unittest tests.test_selected_diff_examples tests.test_selected_width_example -v
+          python3 tools/selected_diff_examples.py --slang .tools/bin/slang \
+            --output .tools/selected-comparison
       - name: Render the same selected comparison inside the existing Explorer
         run: |
           python3 tools/publish_site.py --output .tools/selected-comparison/site \
-            --comparison-record .tools/selected-comparison/comparison-record.json
+            --comparison-record .tools/selected-comparison/comparison-record.json \
+            --review-examples .tools/selected-comparison/focused-review-examples.json
       - name: Check actual rows, original run links and mobile scrolling in Chromium
         run: |
           python3 -m pip install 'selenium==4.38.0'

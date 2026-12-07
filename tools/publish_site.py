@@ -92,10 +92,29 @@ def render_historical_ports(body, record, repository):
                         f'<time datetime="{escape(expiry)}">{readable}</time>')
     expiry_note = '; '.join(expiries) + '.'
     expiry_note = expiry_note[0].upper() + expiry_note[1:]
+    semantics = render_historical_semantics(record)
+    if record.get('focused_review_examples') is not None:
+        from selected_diff_examples import examples_markdown
+        examples = record['focused_review_examples']
+        qualification = record.get('qualification', {})
+        if examples.get('source_head') != qualification.get('tested_head'):
+            raise ValueError('focused review examples belong to another comparison revision')
+        run_url = (f'https://github.com/{repository}/actions/runs/'
+                   f'{qualification["comparison_run_id"]}/attempts/{qualification["comparison_attempt"]}')
+        semantics += ('<details id="arch-focused-review-examples" class="arch-semantic-details">'
+                      '<summary>Focused width and source-pin comparison examples</summary>'
+                      '<p>These separate examples demonstrate diff behavior. The compiler fixture and historical '
+                      'source changes retain their own evidence tiers; they do not add changes to the selected chip pair.</p>'
+                      '<div class="actions"><a href="data/focused-review-examples.json">Example JSON</a>'
+                      '<a href="data/focused-review-examples.md">Example Markdown</a>'
+                      '<a href="' + escape(run_url, quote=True) + '">Original CI run and raw example files</a></div>'
+                      + '<div class="scroll arch-semantic-scroll">'
+                      + MarkdownIt('commonmark', {'html': False}).enable('table').render(examples_markdown(examples))
+                      + '</div></details>')
     return (body.replace('__HISTORICAL_PORT_COUNTS__', summary)
             .replace('__HISTORICAL_PORT_LINKS__', ' '.join(links))
             .replace('__HISTORICAL_PORT_EXPIRY__', expiry_note)
-            .replace('__HISTORICAL_SEMANTIC_COMPARISON__', render_historical_semantics(record)))
+            .replace('__HISTORICAL_SEMANTIC_COMPARISON__', semantics))
 
 
 def historical_semantic_difference(record):
@@ -122,6 +141,21 @@ def render_historical_semantics(record):
     def cell(value):
         if value is None:
             return '<span class="muted">Absent</span>'
+        if 'declared_bit_count' in value and 'consumer_class' in value:
+            src, dst = value['source_slice'], value['destination_slice']
+            consumer = {'model': 'internal model consumer', 'observation_only': 'passive observation only',
+                        'unconsumed': 'no native consumer'}[value['consumer_class']]
+            return escape(f"{value['declared_bit_count']} exact alias bits; source [{src[1]}:{src[0]}] → "
+                          f"destination [{dst[1]}:{dst[0]}]; {consumer}")
+        if {'ip', 'rtl_attachment', 'csr_attachment', 'local_data_noc', 'local_config_noc'} <= set(value):
+            data = value['rtl_attachment']
+            config = value['csr_attachment']
+            instance = ('; RTL ' + value['rtl_module'] + ' ' + value['rtl_instance']
+                        if 'rtl_instance' in value else '')
+            csr = ('; CSR RTL ' + value['csr_module'] + ' ' + value['csr_instance']
+                   if 'csr_instance' in value else '')
+            return escape(f"{value['ip']}; data: {data} at {value['local_data_noc']}{instance}; "
+                          f"config: {config} at {value['local_config_noc']}{csr}")
         if set(value) == {'direction', 'bounds', 'width'}:
             low, high = value['bounds']
             unit = 'bit' if value['width'] == 1 else 'bits'
@@ -172,12 +206,38 @@ def render_historical_semantics(record):
         d = comparison[category]
         return f"{len(d['added'])} added, {len(d['removed'])} removed, {len(d['changed'])} changed, {d['unchanged']} unchanged"
 
+    def dfi_side(side):
+        values = side['values']
+        counts = {kind: sum(row['consumer_class'] == kind for row in values.values())
+                  for kind in ('model', 'observation_only', 'unconsumed')}
+        bits = sum(row['declared_bit_count'] for row in values.values())
+        rows = []
+        for name, value in values.items():
+            rows.append('<tr><th scope="row">' + escape(name) + '</th><td><code>' +
+                        escape(value['source']) + ' → ' + escape(value['destination']) + '</code></td><td>' +
+                        cell(value) + '</td></tr>')
+        return ('<p>' + str(len(values)) + ' exact internal aliases covering ' + str(bits) + ' bits. '
+                + str(counts['model']) + ' aliases have internal model consumers; '
+                + str(counts['observation_only']) + ' reach passive observation only; '
+                + str(counts['unconsumed']) + ' have no native consumer.</p>'
+                '<p class="muted">These are original continuous-assignment identities between internal variables. '
+                'They do not establish controller behavior, protocol timing or physical DDR operation.</p>'
+                '<div class="scroll arch-semantic-scroll"><table data-semantic-category="dfi_aliases">'
+                '<thead><tr><th>Phase / field</th><th>Original source → destination</th><th>Bits and consumers</th></tr></thead>'
+                '<tbody>' + ''.join(rows) + '</tbody></table></div>')
+
     if comparison['parameter_selection']['matches_simulation_parameters']:
         parameter_note = ('<p><strong>Parameter scope: selected simulation instances.</strong> '
                           'Each export retains its own compiler-evaluated DUT parameter overrides.</p>'
                           '<details class="arch-semantic-details"><summary>DUT parameter changes</summary><pre>' +
                           escape(json.dumps(comparison['parameter_selection']['changes'], indent=2, sort_keys=True)) +
                           '</pre></details>')
+        contexts = {label: comparison['parameter_selection'][side]['effective_preprocessor_context']
+                    for side, label in (('before', 'Default'), ('after', 'Opt-in'))}
+        parameter_note += ('<details class="arch-semantic-details"><summary>Selected simulator preprocessing</summary>'
+                           '<p>Both parameter queries and graph exports use the retained Cocotb runner flags '
+                           'and native Verilator definitions. Every RTL negative uses the same context as its positive export.</p>'
+                           '<pre>' + escape(json.dumps(contexts, indent=2, sort_keys=True)) + '</pre></details>')
     else:
         parameter_note = ('<p class="arch-semantic-unavailable"><strong>Parameter scope: standalone hardware-top defaults.</strong> '
                           'At least one historical export did not retain the simulation instance parameter overrides. '
@@ -193,8 +253,10 @@ def render_historical_semantics(record):
              'Conditional rows require the displayed binary guard; runtime activation is not observed. '
              'Graph node numbering and duplicate identical slices do not create changes.</p>',
              table('direct_bindings', include_unchanged=True), '</details>']
-    for category, label in (('clock_reset_bindings', 'Clock and reset binding evidence'),
-                            ('csr_windows', 'Selected CSR windows'), ('csr_map', 'Selected CSR register values')):
+    for category, label in (('source_attachments', 'Selected peripheral attachments'),
+                            ('clock_reset_bindings', 'Clock and reset binding evidence'),
+                            ('csr_windows', 'Selected CSR windows'), ('csr_map', 'Selected CSR register values'),
+                            ('dfi_boundary', 'DFI internal alias boundary')):
         item = comparison[category]
         if item['status'] == 'unavailable':
             parts.append('<p class="arch-semantic-unavailable"><strong>' + label + ': unavailable.</strong> '
@@ -202,21 +264,32 @@ def render_historical_semantics(record):
             for stage, stage_label in (('before', 'Default'), ('after', 'Opt-in')):
                 side = item.get(stage, {})
                 if side.get('status') == 'available':
+                    if category == 'dfi_boundary':
+                        parts.append('<details class="arch-semantic-details"><summary>' + stage_label +
+                                     ': verified DFI internal aliases</summary>' + dfi_side(side) + '</details>')
+                        continue
                     parts.append('<details class="arch-semantic-details"><summary>' + stage_label +
                                  ': archived ' + label.lower() + '</summary><p class="muted">'
                                  'These values belong to this selected source only. The unavailable side does not '
                                  'establish an empty map or missing hardware.</p><pre>' +
                                  escape(json.dumps(side, indent=2, sort_keys=True)) + '</pre></details>')
         else:
-            scope = ('These are root clock/reset dependencies; reset polarity and CDC safety remain unqualified.'
+            scope = ('Reserved and live states are declarations from each hash-verified selected chip manifest. '
+                     'A live declaration does not establish bit connectivity, accepted traffic or PHY behavior; '
+                     'the static bindings above retain their independent proof.'
+                     if category == 'source_attachments' else
+                     'These are root clock/reset dependencies; reset polarity and CDC safety remain unqualified.'
                      if category == 'clock_reset_bindings' else
+                     'Original internal DFI aliases retain separate model-consumer and passive-observer scope.'
+                     if category == 'dfi_boundary' else
                      'These apertures come from each hash-verified selected configuration. '
                      'They declare address windows, not register behavior or runtime address decoding.'
                      if category == 'csr_windows' else
                      'Selected CSR source values do not imply runtime register access.')
             parts.append('<details class="arch-semantic-details"><summary>' + label + ': ' + summary(category) +
                          '</summary><p class="muted">' + scope + '</p>' +
-                         table(category, include_unchanged=category in ('clock_reset_bindings', 'csr_windows')) + '</details>')
+                         table(category, include_unchanged=category in (
+                             'clock_reset_bindings', 'csr_windows', 'source_attachments', 'dfi_boundary')) + '</details>')
     declarations = comparison['declarations']
     if declarations['status'] == 'available':
         changes = declarations['changed']
@@ -2773,6 +2846,11 @@ def build(output,evidence,repository,sha,config,*,comparison_record=None):
                 dump(output/'data/design-a-semantic-diff.json', semantic_comparison)
                 (output/'data/design-a-semantic-diff.md').write_text(
                     elaborated_variant_markdown(semantic_comparison))
+            if comparison.get('focused_review_examples') is not None:
+                from selected_diff_examples import examples_markdown
+                dump(output/'data/focused-review-examples.json', comparison['focused_review_examples'])
+                (output/'data/focused-review-examples.md').write_text(
+                    examples_markdown(comparison['focused_review_examples']))
             body = render_historical_ports(body, comparison, repository)
             body = body.replace('__COMBINED_SOURCE_REVIEW__', combined_source_review(ROOT, output))
             body = body.replace('__ARCH_COMPILER_PROVENANCE__',
@@ -2854,6 +2932,8 @@ def main():
     parser.add_argument('--ensure-pages',action='store_true')
     parser.add_argument('--comparison-record',type=Path,
                         help='verified same-head default/opt-in replay receipt for this checkout')
+    parser.add_argument('--review-examples',type=Path,
+                        help='separate raw-verifiable compiler-width and historical source-pin examples')
     args=parser.parse_args()
     client=GitHub(args.repository,os.environ.get('GH_TOKEN') or os.environ.get('GITHUB_TOKEN'))
     if args.ensure_pages:
@@ -2866,6 +2946,13 @@ def main():
         collect(client,config,args.evidence,legacy)
     sha=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
     comparison = json.loads(args.comparison_record.read_text()) if args.comparison_record else None
+    if args.review_examples is not None:
+        if comparison is None:
+            raise ValueError('focused review examples require the selected comparison record')
+        from selected_diff_examples import verify_examples
+        comparison['focused_review_examples'] = verify_examples(
+            json.loads(args.review_examples.read_text()),
+            lambda member: (args.review_examples.parent / member).read_bytes(), expected_head=sha)
     if args.collect and comparison is None:
         from compare_selected_elaboration import collect_published_pair
         comparison = collect_published_pair(client, sha)

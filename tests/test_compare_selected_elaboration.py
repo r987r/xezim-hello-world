@@ -11,7 +11,9 @@ from zipfile import ZipFile, ZipInfo
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import compare_selected_elaboration as pair
-from design_explorer import _semantic_snapshot_digest
+from design_explorer import _semantic_snapshot_digest, selected_attachment_states
+from selected_preprocessor import context_sha256, context_summary, COCOTB_RUNNER_SHA256
+from tests.test_selected_preprocessor import compiler_context_fixture, fixture_runner_pin
 
 HEAD = "a" * 40
 
@@ -63,16 +65,46 @@ def current_record():
         receipt["contract_sha256"] = "f" * 64
         snapshot = receipt["semantic_snapshot"]
         snapshot["source"]["tested_head"] = HEAD
+        # Compact UI fixture only: raw archive qualification is exercised by
+        # the shared context replay tests, not this rendering fixture.
+        context = compiler_context_fixture()
+        with fixture_runner_pin():
+            preprocessing = context_summary(context)
+        preprocessing['cocotb_runner_sha256'] = COCOTB_RUNNER_SHA256
+        compiler_context = context_sha256(context)
         overrides = {"DmaEnable": "1'b0"}
         snapshot["parameter_selection"] = {
             "scope": "selected_simulation_instance", "simulation_parameters_attested": True,
+            "effective_preprocessor_context": preprocessing,
             "overrides": overrides, "source": {
                 "evidence": "elaborated_simulation_instance_parameters",
                 "instance": snapshot["source"]["simulation_top"] + ".dut",
                 "filelist_sha256": snapshot["source"]["filelist_sha256"],
                 "plan_sha256": "1" * 64, "top_source_sha256": "2" * 64,
+                "effective_compiler_context_sha256": compiler_context,
                 "parameters_sha256": _semantic_snapshot_digest(overrides)},
             "queries": [{"name": "DmaEnable", "output": "parameter-DmaEnable.json", "output_sha256": "3" * 64}]}
+        manifest_path = ('gen/chip/manifest.json' if kind == 'default' else
+                         'gen/projects/xezim_soc_dv/variants/ethernet-ddr-pcie/rtl/manifest.json')
+        manifest_raw = (ROOT / manifest_path).read_bytes()
+        snapshot['source_attachments'] = {'status': 'available',
+            'evidence': 'hash_verified_selected_attachment_declarations_not_bit_proof',
+            'sha256': pair.sha(manifest_raw), 'source_path': manifest_path,
+            'values': selected_attachment_states(json.loads(manifest_raw))}
+        if kind == 'opt_in':
+            source_path = next(iter(snapshot['source_files']))
+            snapshot['dfi_boundary'] = {'status': 'available',
+                'evidence': 'selected_internal_dfi_alias_identity_not_phy_behavior',
+                'source_file': source_path, 'source_sha256': snapshot['source_files'][source_path]['sha256'],
+                'graph_sha256': snapshot['source']['graph_sha256'], 'frontend_report_sha256': '5' * 64,
+                'effective_compiler_context_sha256': compiler_context,
+                'runtime_traffic_observed': False, 'cdc_qualified': False, 'physical_ddr_proven': False,
+                'values': {'dfi_p0_address': {'phase': 0, 'field': 'address',
+                    'source': 'soc_top.u_ddr_real.u_controller.master_p0_address',
+                    'destination': 'soc_top.u_ddr_real.u_controller.phy_p0_address',
+                    'source_slice': [0, 14], 'destination_slice': [0, 14], 'declared_bit_count': 15,
+                    'consumed_bit_count': 15, 'internal_model_consumed_bit_count': 15,
+                    'consumer_class': 'model', 'scope': 'exact_internal_symbol_alias_with_original_ingress_and_egress'}}}
         snapshot["snapshot_sha256"] = _semantic_snapshot_digest(
             {key: value for key, value in snapshot.items() if key != "snapshot_sha256"})
         names = (["awready_disconnect", "rdata_bit_swap", "awid_truncation", "wrong_root_clock"]
@@ -80,6 +112,7 @@ def current_record():
         receipt["rtl_negative_replay"] = {
             "evidence": "replayed_actual_RTL_negative_exports", "profile": receipt["profile"],
             "original_netlist_sha256": receipt["graph_sha256"], "original_contract_sha256": receipt["contract_sha256"],
+            "effective_compiler_context_sha256": compiler_context,
             "cdc_qualified": False, "noc_routed_traffic_observed": False,
             "requested_cases": names, "reverified_case_count": len(names),
             "cases": [{"name": name, "reverified_diagnostic": "test parser fixture"} for name in names]}
@@ -178,6 +211,7 @@ class SameHeadCollectionTests(unittest.TestCase):
         mutations = [lambda r: r["default"].update(tested_head="c" * 40),
                      lambda r: r["qualification"].update(comparison_attempt=77),
                      lambda r: r["opt_in"]["rtl_negative_replay"].update(reverified_case_count=0),
+                     lambda r: r["opt_in"]["rtl_negative_replay"].update(effective_compiler_context_sha256="7" * 64),
                      lambda r: r["default"]["rtl_negative_replay"]["cases"].pop(),
                      lambda r: r["default"]["semantic_snapshot"]["parameter_selection"].update(
                          scope="standalone_hardware_top_defaults", simulation_parameters_attested=False)]
@@ -200,6 +234,27 @@ class SameHeadCollectionTests(unittest.TestCase):
         self.assertIn("Opt-in: 1 rejected exports", result)
         self.assertNotIn("not the sources published on this page", result)
         self.assertNotIn('javascript:', result)
+        self.assertIn('data-semantic-category="dfi_aliases"', result)
+        self.assertIn('1 exact internal aliases covering 15 bits', result)
+        self.assertIn('Selected simulator preprocessing', result)
+
+    def test_dfi_geometry_source_and_consumer_promotions_fail_closed(self):
+        mutations = [lambda d: d.update(source_sha256='9' * 64),
+                     lambda d: d.update(graph_sha256='8' * 64),
+                     lambda d: d.update(effective_compiler_context_sha256='9' * 64),
+                     lambda d: d.update(physical_ddr_proven=True),
+                     lambda d: d['values']['dfi_p0_address'].update(consumer_class='observation_only'),
+                     lambda d: d['values']['dfi_p0_address'].update(destination_slice=[1, 14]),
+                     lambda d: d['values']['dfi_p0_address'].update(destination_slice=[1, 15]),
+                     lambda d: d['values']['dfi_p0_address'].update(scope='physical_ddr_verified')]
+        for mutation in mutations:
+            changed = current_record()
+            snapshot = changed['opt_in']['semantic_snapshot']
+            mutation(snapshot['dfi_boundary'])
+            snapshot['snapshot_sha256'] = _semantic_snapshot_digest(
+                {key: value for key, value in snapshot.items() if key != 'snapshot_sha256'})
+            with self.assertRaisesRegex(ValueError, 'DFI'):
+                pair.validate_pair_record(changed, HEAD)
 
     def test_published_pair_requires_merged_head_and_complete_git_tree_equality(self):
         site_sha, tree = "c" * 40, "d" * 40

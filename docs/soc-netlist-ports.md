@@ -89,6 +89,20 @@ and the source-pinned Slang executable used by CI.
 
 Build both `slang-netlist` and `slang-report` from the same pinned source and
 exporter patch described in [the toolchain guide](slang-netlist-toolchain.md).
+The selected Cocotb/Verilator build has preprocessing inputs beyond Bender's
+filelist: the pinned runner supplies `COCOTB_SIM=1`, and Verilator supplies native
+defines. Capture that effective compiler context from the selected plan, actual
+runner implementation and native preprocessing command. Apply the same verified
+defines to the parameter queries, positive graph, DFI frontend and every RTL
+negative. The metadata retains the original context bytes and their digests for
+offline replay; an old context-free parameter claim cannot qualify a current
+selected-simulation comparison.
+
+This matters for the default testbench: its Cocotb branch selects
+`ProbeEnable=1`, while the standalone filelist-only branch selects zero.
+The combined testbench explicitly selects zero. Filelist identity alone does
+not establish which parameterized DUT the simulator elaborates.
+
 Before hardware-only elaboration, the exporter asks `slang-report` for each
 parameter using the selected simulation top and exact filelist, for example
 `--scope full_chip_tb.dut.DmaEnable`. It applies the compiler-evaluated values to
@@ -155,26 +169,66 @@ positive selected-source attestations.
 ## DFI internal-symbol boundary
 
 The generated LiteDRAM simulation core has internal DFI/BankModel variables
-inside one module. `tools/soc_dfi_inventory.py` checks their source-declared widths
-against the paired frontend's actual selected elaboration and retains the
-controller clock attachment. It never fabricates module Ports from those
-variables. This inventory is not a DFI bit-identity or timing proof; its remaining
-connectivity boundary stays explicitly unverified.
+inside one module. `tools/soc_dfi_inventory.py` retains the passive probe inventory
+separately from the controller-master ↔ simulated-PHY alias boundary. The paired
+frontend checks both sides' actual widths and driver counts; native Assignment
+certificates and original edges then prove each continuous alias. The selected
+controller source, raw frontend report, graph metadata, parameters and controller
+clock witness accompany the result and are independently replayed from the ZIP.
+
+The boundary has 16 fields in each of four phases. All 64 alias identities cover
+1,208 bits, with request/write fields flowing toward the PHY and read data/valid
+flowing back. Consumer classes stay distinct: 40 aliases covering 1,184 bits have
+internal model consumers; 12 scalar aliases feed only existing passive probes;
+12 scalar `cke`, `odt` and `reset_n` aliases have no consumer in this simulation
+model. Unconsumed aliases retain their original compiler assignment and ingress
+evidence without inventing an egress. The checker rejects disconnected ingress,
+swapped coordinates, wrong destination symbols and competing original drivers.
+
+These are internal variable assignments, not fabricated module Ports. Their
+identity does not qualify the controller's procedural mux behavior, runtime DFI
+timing or physical DDR operation. The Explorer presents the exact aliases and
+their consumer classes separately from source declarations and runtime captures.
 
 For fresh selected configuration and CSR comparison, retain `source-review.json`
 next to the graph, plus the exact document bytes it names. Its schema-v1 identity
 contains `profile`, `plan_sha256`, `filelist_sha256` and `documents`, with
-`base_soc`, `selected_soc` and `csr_map` entries. An available entry supplies
+`base_soc`, `selected_soc`, `csr_map` and `chip_manifest` entries. An available entry supplies
 `source_path`, a relative `archive_path`, and `sha256`; a missing document stays
 explicitly unavailable. Set the receipt's `source_review_member` to the review
 JSON. Replay binds document paths to the selected plan, the base configuration
 to the selected input identity, and a CSR map's `config_sha256` to the selected
-configuration bytes. These are source values, not evidence of runtime access.
+configuration bytes. The selected chip manifest also binds to the contract and
+generated source identity, exposing reserved/live attachment declarations. These
+are source values, not evidence of runtime access.
 
-A witness qualifies only its listed direct dependencies in its own export.
+A witness qualifies only its listed static bindings in its own export.
 Root clock/reset dependencies do not establish reset polarity, timing or CDC
 safety. They also do not qualify a different Design A variant, independent
 Design B, internal NoC routes, accepted transactions or byte integrity. Keep
 #46 and #164 open until their remaining original acceptance passes on the
 relevant selected sources; unavailable or source-only categories cannot close
 an elaborated-evidence requirement.
+
+## Separate comparison capability examples
+
+The nominated default and opt-in pair can legitimately share all source pins and
+shared-port widths. `tools/selected_diff_examples.py` provides two separate
+examples of the existing diff functions: original Git source bytes for a
+historical pin addition, and a small RTL fixture compiled twice with the locked
+official Slang release to evaluate a 16-to-32-bit port-width change. The fixture
+does not alter the selected chip or its stimulus.
+
+Run it after installing the checksum-verified release from `toolchains/slang.env`:
+
+```sh
+python3 tools/selected_diff_examples.py --slang .tools/bin/slang \
+  --output .tools/selected-comparison
+```
+
+The JSON and Markdown retain separate source-history and compiler-fixture tiers.
+Original pin files, Git blob identities, common RTL source, release archive,
+commands and both ASTs accompany them. Trusted publication replays those bytes
+without executing artifact code. The existing Explorer links the examples and
+their original CI run; they never change the actual pair's semantic deltas or
+qualify selected wiring, runtime traffic or CDC safety.

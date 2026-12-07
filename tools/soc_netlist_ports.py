@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 """Selected SoC RTL bit contracts with compiler-certified structural mappings.
 
-This extends #46 beyond the fixed memory_tb field list. A contract records
-explicit elaborated Port paths, direction, widths and original compiled input
-SHA. The checker uses the SAME real-netlist Port/edge coverage algorithm as
-real_netlist_contract.py, not name similarity or drawn graph edges.
-
-A verified connection is one direct binding only: it cannot prove a routed
-NoC transaction, CDC safety, silicon physical DDR, or passive traffic.
+Contracts bind elaborated Port paths, directions, widths, source input SHA,
+and exact compiler bit coordinates. Direct bindings, transparent structural
+assignments, and explicitly guarded assignments retain separate scopes.
+These checks do not prove routed transactions, CDC safety, physical DDR, or
+passive traffic. Internal DFI aliases have a separate selected-source proof.
 """
 from __future__ import annotations
 
@@ -27,6 +25,11 @@ HEXDIGEST = re.compile(r"[0-9a-f]{64}\Z")
 
 def verified_parameters(metadata: dict, directory: Path, selection: dict) -> dict:
     """Bind evaluated values to the archived raw selected-instance AST queries."""
+    from selected_preprocessor import verify_metadata_context
+    try:
+        verify_metadata_context(metadata, selection=selection)
+    except ValueError as exc:
+        raise ConnectivityEvidenceError("unqualified selected preprocessing context: " + str(exc)) from exc
     source = metadata.get("selected_parameter_source", {})
     top_sources = [name for name in selection["selected_source_sha256"] if name.endswith("/soc_top.sv")]
     if (metadata.get("parameter_scope") != "selected_simulation_instance" or len(top_sources) != 1
@@ -154,6 +157,9 @@ def audit(root: Path, profile: str, *, netlist: Path, meta: Path,
             raise ConnectivityEvidenceError("SoC port contract does not bind hardware elaboration top")
         if spec["schema_version"] == 3:
             from soc_port_contract import for_selection
+            from selected_preprocessor import verify_metadata_context
+            verify_metadata_context(metadata, selection=selection,
+                                    runner_source=(root / "tools/sim_cocotb.py").read_bytes())
             if spec != for_selection(root, profile, files_workspace=files_workspace):
                 raise ConnectivityEvidenceError("SoC contract differs from selected source IR")
             verified_parameters(metadata, meta.parent, selection)
@@ -178,6 +184,12 @@ def audit(root: Path, profile: str, *, netlist: Path, meta: Path,
         for port in enumerate_ports(nodes):
             ports.setdefault(port["path"], []).append(port)
         proofs = [_prove_link(link, ports, directed) for link in declarations]
+    direct = [row for row in proofs if spec["schema_version"] < 3
+              or row.get("scope") == "exact_direct_port_binding_with_compiler_coordinates"]
+    scopes = {}
+    for row in proofs:
+        scope = row.get("scope", "legacy_direct_port_bits")
+        scopes[scope] = scopes.get(scope, 0) + 1
     return {
         "schema_version": 1,
         "profile": profile,
@@ -188,8 +200,11 @@ def audit(root: Path, profile: str, *, netlist: Path, meta: Path,
         "selected_filelist_sha256": selection["filelist_sha256"],
         "netlist_sha256": actual,
         "contract_sha256": hashlib.sha256(spec_raw).hexdigest(),
-        "verified_direct_port_bindings": len(proofs),
-        "verified_direct_bit_positions": sum(x["connected_bit_count"] for x in proofs),
+        "verified_port_bindings": len(proofs),
+        "verified_bit_positions": sum(x["connected_bit_count"] for x in proofs),
+        "verified_direct_port_bindings": len(direct),
+        "verified_direct_bit_positions": sum(x["connected_bit_count"] for x in direct),
+        "verified_binding_scope_counts": scopes,
         "evidence": ("real_elaborated_selected_soc_port_bit_contracts" if spec["schema_version"] == 3
                      else "real_elaborated_selected_soc_direct_port_bits_only"),
         "noc_routed_traffic_observed": False,
@@ -214,8 +229,9 @@ def main() -> int:
                    run_negatives=args.run_negatives)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
-    print(f"SOC BIT CONTRACT: {result['verified_direct_port_bindings']} direct links; "
-          f"{result['verified_direct_bit_positions']} original netlist bit positions")
+    print(f"SOC BIT CONTRACT: {result['verified_port_bindings']} port-bit requirements "
+          f"({result['verified_direct_port_bindings']} direct); "
+          f"{result['verified_bit_positions']} original netlist bit positions")
     return 0
 
 

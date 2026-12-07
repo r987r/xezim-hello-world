@@ -206,6 +206,41 @@ class ExternalAdapterTests(unittest.TestCase):
                 self.assertFalse(outfile.exists())
                 self.assertFalse(sidecar.exists())
 
+    def test_effective_cocotb_defines_reach_both_parameter_query_and_hardware_export(self):
+        import hashlib
+        from tests.test_selected_preprocessor import compiler_context_fixture, fixture_runner_pin
+        from selected_preprocessor import context_sha256, verify_metadata_context
+        _, source_list, outfile = self.prepare_parameter_fixture()
+        plan_file = source_list.with_name("plan.json")
+        plan = json.loads(plan_file.read_text())
+        plan.update(engine="cocotb-verilator", defines=["TARGET_RTL"])
+        plan_file.write_text(json.dumps(plan))
+        context = compiler_context_fixture(plan)
+        context["filelist_sha256"] = hashlib.sha256(source_list.read_bytes()).hexdigest()
+        seen = []
+        def run(argv, **kwargs):
+            self.assertIn("-DCOCOTB_SIM=1", argv)
+            self.assertIn("-DVERILATOR=1", argv)
+            self.assertIn("-DVERILATOR_TIMING=1", argv)
+            seen.append(argv)
+            if "--ast-json" in argv:
+                name = argv[argv.index("--scope") + 1].rsplit(".", 1)[-1]
+                Path(argv[argv.index("--ast-json") + 1]).write_text(json.dumps({
+                    "kind": "Parameter", "name": name, "type": "bit", "isLocal": False,
+                    "isPort": True, "value": "1'b1" if name == "ProbeEnable" else "1'b0"}))
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            self.assertIn("-GProbeEnable=1'b1", argv)
+            return subprocess.CompletedProcess(argv, 0, '[{"path":"soc_top"}]', "")
+        with fixture_runner_pin(), patch("design_netlist.effective_compiler_context", return_value=context), \
+                patch("design_netlist.shutil.which", return_value="/mock/slang-report"), \
+                patch("design_netlist.subprocess.run", side_effect=run):
+            result = design_netlist.analyze(self.root, "fake", "ports", outfile, hardware_top="soc_top")
+            verify_metadata_context(result)
+        self.assertEqual(len(seen), 4)
+        self.assertEqual(result["parameter_overrides"]["ProbeEnable"], "1'b1")
+        self.assertEqual(result["selected_parameter_source"]["effective_compiler_context_sha256"], context_sha256(context))
+        self.assertEqual(source_list.read_text(), "fake.sv\nselected/soc_top.sv\n")
+
     def test_changed_parameter_declaration_is_not_silently_dropped(self):
         top, _, outfile = self.prepare_parameter_fixture()
         top.write_text(top.read_text().replace("ProbeEnable = 0", "ProbeEnable = compute_default()"))

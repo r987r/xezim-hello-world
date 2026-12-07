@@ -202,7 +202,8 @@ def _ddr_boundaries(links, covered, widths):
     covered.append({"instance": controller, "endpoint": "memory0.ddr0", "plane": "data",
                     "channels": ["aw", "w", "b", "ar", "r", "wishbone"],
                     "address_bits": widths["user_port_axi_0_awaddr"], "data_bits": 64, "id_bits": 4,
-                    "boundary": "bounded_axi_bridge_and_wishbone_ports_not_physical_ddr_or_internal_dfi"})
+                    "boundary": "bounded_axi_bridge_and_wishbone_ports",
+                    "separate_evidence": "DFI internal aliases require separate selected DFI proof; PHY timing and behavior remain unqualified"})
 
 
 def _memory_outputs(links, covered, cfg, port, real_ddr):
@@ -648,7 +649,8 @@ def archive_source_review(root: Path, profile: str, output: Path, *,
     address_map = plan.get("report", {}).get("address_map", {})
     paths = {"base_soc": ("config/soc.yaml", "base-soc.yaml"),
              "selected_soc": (address_map.get("config"), "selected-soc.yaml"),
-             "csr_map": (address_map.get("csr_map"), "csr-map.json")}
+             "csr_map": (address_map.get("csr_map"), "csr-map.json"),
+             "chip_manifest": (plan.get("report", {}).get("axi", {}).get("actors"), "chip-manifest.json")}
     documents, unavailable = {}, {}
     directory = output / "source-review"
     directory.mkdir(parents=True, exist_ok=True)
@@ -689,7 +691,7 @@ def main():
     if args.archive_source_review:
         archive_source_review(args.root.resolve(), args.profile, args.archive_source_review,
                               files_workspace=args.files_workspace)
-    print(f"Declared {len(spec['links'])} selected direct-port requirements; no wiring proof yet")
+    print(f"Declared {len(spec['links'])} selected port-bit requirements; no wiring proof yet")
 
 
 if __name__ == "__main__":

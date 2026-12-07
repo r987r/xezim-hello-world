@@ -8,6 +8,9 @@ on:
       - 'config/hardware-builds.yaml'
       - '.github/workflows/real-netlist.yml'
       - 'tools/design_netlist.py'
+      - 'tools/selected_preprocessor.py'
+      - 'tools/sim_cocotb.py'
+      - 'tests/test_selected_preprocessor.py'
       - 'tools/regress.py'
       - 'tools/run_workspace.py'
       - 'tools/test_identity.py'
@@ -49,7 +52,7 @@ jobs:
           python3 -m pip install -r requirements.txt
           python3 tools/ip_fetch.py floonoc
           python3 -m pip install -e .tools/floonoc
-          python3 -m unittest tests.test_signal_paths tests.test_design_netlist tests.test_real_netlist_contract -v
+          python3 -m unittest tests.test_signal_paths tests.test_design_netlist tests.test_real_netlist_contract tests.test_selected_preprocessor -v
       - name: Resolve actual pinned RTL (not a synthetic fixture)
         env:
           GH_TOKEN: ${{ github.token }}

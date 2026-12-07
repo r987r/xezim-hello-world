@@ -15,7 +15,8 @@ from selected_rtl_provenance import archive_selected_filelist
 from design_explorer import selected_variant_diff, selected_variant_markdown
 from design_explorer import (elaborated_port_signatures, elaborated_variant_difference,
                              elaborated_variant_markdown, validate_elaborated_snapshot,
-                             elaborated_binding_key, selected_csr_windows, _semantic_snapshot_digest)
+                             elaborated_binding_key, selected_csr_windows, selected_attachment_states,
+                             _semantic_snapshot_digest)
 from historical_ports import selected_review_documents, verify_parameter_queries
 
 
@@ -283,16 +284,26 @@ class ElaboratedSemanticDiffTests(unittest.TestCase):
             elaborated_variant_difference(before, self.resign(after))
 
     def test_selected_parameter_values_compare_with_their_own_provenance(self):
+        from selected_preprocessor import context_summary
+        from tests.test_selected_preprocessor import compiler_context_fixture, fixture_runner_pin
+        pin = fixture_runner_pin()
+        pin.start()
+        self.addCleanup(pin.stop)
         before, after = copy.deepcopy(self.before), copy.deepcopy(self.before)
         for snapshot, enabled in ((before, "1'b0"), (after, "1'b1")):
             overrides = {"DmaEnable": enabled}
+            context = compiler_context_fixture()
+            context["filelist_sha256"] = snapshot["source"]["filelist_sha256"]
+            summary = context_summary(context)
             snapshot["parameter_selection"] = {
                 "scope": "selected_simulation_instance", "simulation_parameters_attested": True,
+                "effective_preprocessor_context": summary,
                 "overrides": overrides, "source": {
                     "evidence": "elaborated_simulation_instance_parameters",
                     "instance": snapshot["source"]["simulation_top"] + ".dut",
                     "filelist_sha256": snapshot["source"]["filelist_sha256"],
-                    "plan_sha256": "1" * 64, "top_source_sha256": "2" * 64,
+                    "plan_sha256": context["plan_sha256"], "top_source_sha256": "2" * 64,
+                    "effective_compiler_context_sha256": summary["context_sha256"],
                     "parameters_sha256": _semantic_snapshot_digest(overrides)},
                 "queries": [{"name": "DmaEnable", "output": "parameter-DmaEnable.json", "output_sha256": "3" * 64}]}
             self.resign(snapshot)
@@ -300,6 +311,10 @@ class ElaboratedSemanticDiffTests(unittest.TestCase):
         self.assertTrue(result["parameter_selection"]["matches_simulation_parameters"])
         self.assertEqual(result["parameter_selection"]["changes"]["DmaEnable"],
                          {"before": "1'b0", "after": "1'b1"})
+        old_context = copy.deepcopy(after)
+        old_context["parameter_selection"].pop("effective_preprocessor_context")
+        with self.assertRaisesRegex(ValueError, "preprocessing summary"):
+            elaborated_variant_difference(before, self.resign(old_context))
         after["parameter_selection"]["source"]["filelist_sha256"] = "4" * 64
         with self.assertRaisesRegex(ValueError, "parameter selection"):
             elaborated_variant_difference(before, self.resign(after))
@@ -364,6 +379,105 @@ class ElaboratedSemanticDiffTests(unittest.TestCase):
         del before["direct_bindings"][key]["condition"]
         with self.assertRaisesRegex(ValueError, "conditional-binding guard"):
             validate_elaborated_snapshot(self.resign(before))
+
+
+class SelectedAttachmentEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.record = json.loads((ROOT / "config/design-a-historical-ports.json").read_text())
+        self.documents = {
+            "default": (ROOT / "gen/chip/manifest.json").read_bytes(),
+            "opt_in": (ROOT / "gen/projects/xezim_soc_dv/variants/ethernet-ddr-pcie/rtl/manifest.json").read_bytes()}
+
+    def resign(self, snapshot):
+        snapshot["snapshot_sha256"] = _semantic_snapshot_digest({
+            key: value for key, value in snapshot.items() if key != "snapshot_sha256"})
+        return snapshot
+
+    def test_actual_selected_manifest_changes_render_without_becoming_bit_proof(self):
+        from historical_ports import semantic_snapshot
+        from publish_site import render_historical_semantics
+        for name, raw in self.documents.items():
+            receipt = self.record[name]
+            witness = {"profile": receipt["profile"], "netlist_sha256": receipt["graph_sha256"],
+                       "selected_filelist_sha256": receipt["filelist_sha256"],
+                       "elaborated_top": receipt["elaborated_top"], "selected_simulation_top": receipt["simulation_top"],
+                       "evidence": "real_elaborated_selected_soc_port_bit_contracts", "cdc_qualified": False,
+                       "noc_routed_traffic_observed": False, "checks": []}
+            documents = {"chip_manifest": {"sha256": hashlib.sha256(raw).hexdigest(),
+                "source_path": "gen/chip/manifest.json", "document": json.loads(raw)}}
+            receipt["semantic_snapshot"] = semantic_snapshot(receipt["ports"], witness,
+                {"archive": ".tools/runs/fixture/selected-rtl/sources.tar.gz", "source_sha256": {}},
+                {"selection": {"soc_sha256": "a" * 64, "source_lock_sha256": {}}}, receipt,
+                review_documents=documents)
+        diff = elaborated_variant_difference(self.record["default"]["semantic_snapshot"],
+                                             self.record["opt_in"]["semantic_snapshot"])
+        state = diff["source_attachments"]
+        self.assertEqual(set(state["changed"]), {"ethernet0", "pcie0"})
+        self.assertEqual((state["added"], state["removed"], state["unchanged"]), ([], [], 0))
+        self.assertEqual(state["changed"]["ethernet0"]["rtl_attachment"], {
+            "before": "reserved_idle", "after": "live_ethernet_gmii_queue_axi_mvp"})
+        self.assertEqual(state["changed"]["pcie0"]["rtl_attachment"]["after"], "live_pcie_tlp_axi_bridge")
+        self.assertNotIn("csr_attachment", state["changed"]["pcie0"])
+        self.assertEqual(state["changed"]["ethernet0"]["csr_attachment"]["after"], "live_ethernet_queue_axi4_lite")
+        self.assertFalse(diff["runtime_traffic_observed"])
+        self.assertEqual(diff["direct_bindings"]["after"], {})
+        page = render_historical_semantics(self.record)
+        self.assertIn('data-semantic-category="source_attachments"', page)
+        self.assertIn("Selected peripheral attachments: 0 added, 0 removed, 2 changed", page)
+        self.assertIn("reserved_idle", page)
+        self.assertIn("live_pcie_tlp_axi_bridge", page)
+        self.assertIn("does not establish bit connectivity", page)
+        self.assertIn("Source Attachments", elaborated_variant_markdown(diff))
+        manifest = json.loads(self.documents["opt_in"])
+        manifest["peripheral_subsystems"].reverse()
+        self.assertEqual(selected_attachment_states(manifest), state["after"])
+        snapshot = self.record["default"]["semantic_snapshot"]
+        snapshot["source_attachments"]["evidence"] = "elaborated_or_observed_live"
+        with self.assertRaisesRegex(ValueError, "evidence tier: source_attachments"):
+            validate_elaborated_snapshot(self.resign(snapshot))
+
+    def test_missing_active_instance_duplicate_name_and_historical_absence(self):
+        manifest = json.loads(self.documents["opt_in"])
+        del manifest["peripheral_subsystems"][0]["rtl_instance"]
+        with self.assertRaisesRegex(ValueError, "attachment state"):
+            selected_attachment_states(manifest)
+        manifest = json.loads(self.documents["default"])
+        manifest["peripheral_subsystems"].append(manifest["peripheral_subsystems"][0])
+        with self.assertRaisesRegex(ValueError, "duplicate selected peripheral"):
+            selected_attachment_states(manifest)
+        self.assertEqual(elaborated_variant_difference(self.record["default"]["semantic_snapshot"],
+            self.record["opt_in"]["semantic_snapshot"])["source_attachments"]["status"], "unavailable")
+
+    def test_manifest_bytes_bind_plan_contract_and_generated_source_inventory(self):
+        raw = self.documents["opt_in"]
+        digest = hashlib.sha256(raw).hexdigest()
+        source = "selected/variant/manifest.json"
+        review = {"schema_version": 1, "profile": "chip-ethernet-ddr-pcie",
+                  "filelist_sha256": "a" * 64, "plan_sha256": "b" * 64, "documents": {
+                      "chip_manifest": {"source_path": source, "archive_path": "source-review/chip-manifest.json",
+                                        "sha256": digest}}}
+        receipt = {"profile": review["profile"], "filelist_sha256": "a" * 64,
+                   "source_review_member": "evidence/source-review.json"}
+        contract = {"elaborated_top": "soc_top", "selected_chip_manifest_sha256": digest}
+        manifest = {"generated_sha256": {source: digest}}
+        plan = {"report": {"axi": {"actors": source}}}
+        def read(*, selected_contract=contract, selected_manifest=manifest, selected_plan=plan, data=raw):
+            archive = SelectedArchiveSemanticEvidenceTests.archive(self, {
+                "evidence/source-review.json": json.dumps(review),
+                "evidence/source-review/chip-manifest.json": data})
+            return selected_review_documents(archive, receipt, {"plan_sha256": "b" * 64}, {}, selected_plan,
+                                             contract=selected_contract, manifest=selected_manifest)
+        self.assertEqual(read()["chip_manifest"]["document"], json.loads(raw))
+        with self.assertRaisesRegex(ValueError, "source/contract identity"):
+            read(selected_contract={**contract, "selected_chip_manifest_sha256": "c" * 64})
+        with self.assertRaisesRegex(ValueError, "source/contract identity"):
+            read(selected_manifest={"generated_sha256": {source: "c" * 64}})
+        with self.assertRaisesRegex(ValueError, "source/contract identity"):
+            read(selected_manifest={"generated_sha256": {}})
+        with self.assertRaisesRegex(ValueError, "selected plan"):
+            read(selected_plan={"report": {"axi": {"actors": "foreign/manifest.json"}}})
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            read(data=raw + b"\n")
 
 
 class SelectedArchiveSemanticEvidenceTests(unittest.TestCase):
@@ -441,22 +555,29 @@ class SelectedArchiveSemanticEvidenceTests(unittest.TestCase):
             read(bad, bad_raw)
 
     def test_parameter_override_is_rechecked_against_original_ast_bytes(self):
-        value = {"kind": "Parameter", "name": "DmaEnable", "type": "bit", "isLocal": False,
-                 "isPort": True, "value": "1'b1"}
-        raw = json.dumps(value).encode()
-        query = {"name": "DmaEnable", "output": "graph.parameter-DmaEnable.json",
-                 "output_sha256": hashlib.sha256(raw).hexdigest()}
-        meta = {"parameter_scope": "selected_simulation_instance", "parameter_overrides": {"DmaEnable": "1'b1"},
-                "selected_parameter_source": {"queries": [query]}}
+        from tests.test_selected_preprocessor import compiler_metadata_fixture, fixture_runner_pin
+        pin = fixture_runner_pin()
+        pin.start()
+        self.addCleanup(pin.stop)
+        meta, originals = compiler_metadata_fixture()
+        query = meta["selected_parameter_source"]["queries"][0]
+        raw = originals[query["output"]]
+        plan = meta["effective_compiler_context"]["plan_text"].encode()
         archive = self.archive({"evidence/" + query["output"]: raw})
-        verify_parameter_queries(archive, "evidence/graph.json", meta)
+        verify_parameter_queries(archive, "evidence/graph.json", meta, plan_raw=plan, source_root=ROOT)
         bad = copy.deepcopy(meta)
         bad["parameter_overrides"]["DmaEnable"] = "1'b0"
+        bad["command"][bad["command"].index("-GDmaEnable=1'b1")] = "-GDmaEnable=1'b0"
         with self.assertRaisesRegex(ValueError, "differs from original"):
             verify_parameter_queries(archive, "evidence/graph.json", bad)
         altered = self.archive({"evidence/" + query["output"]: raw + b"\n"})
         with self.assertRaisesRegex(ValueError, "digest mismatch"):
             verify_parameter_queries(altered, "evidence/graph.json", meta)
+        with self.assertRaisesRegex(ValueError, "original archived plan"):
+            verify_parameter_queries(archive, "evidence/graph.json", meta, plan_raw=plan + b"\n")
+        bad = copy.deepcopy(meta)
         bad["selected_parameter_source"]["queries"][0]["output"] = "../foreign.json"
+        command = bad["selected_parameter_source"]["queries"][0]["command"]
+        command[command.index("--ast-json") + 1] = "/original/../foreign.json"
         with self.assertRaisesRegex(ValueError, "query path"):
             verify_parameter_queries(archive, "evidence/graph.json", bad)

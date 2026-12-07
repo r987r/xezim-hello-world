@@ -195,6 +195,8 @@ def receipt_from_archive(archive, run, artifact, kind, root=ROOT):
               "exporter_binaries": binaries,
               "producer_job": producer["job"],
               "artifact_url": f"https://github.com/{run['repository']['full_name']}/actions/runs/{run['id']}/artifacts/{artifact['id']}"}
+    if kind == "opt_in":
+        result["dfi_inventory_member"] = member("dfi-inventory.json")
     return result, meta, manifest, contract, member("rtl-negatives") + "/"
 
 
@@ -287,11 +289,18 @@ def validate_pair_record(record, head=None):
         if (snapshot["parameter_selection"].get("scope") != "selected_simulation_instance"
                 or snapshot["parameter_selection"].get("simulation_parameters_attested") is not True):
             raise ValueError("comparison mixes selected and standalone parameter scopes")
+        if kind == "opt_in" and snapshot.get("dfi_boundary", {}).get("status") != "available":
+            raise ValueError("combined comparison is missing selected DFI alias evidence")
+        if snapshot.get("source_attachments", {}).get("status") != "available":
+            raise ValueError("comparison is missing selected source attachment declarations")
         negative = receipt.get("rtl_negative_replay", {})
+        compiler_context = snapshot["parameter_selection"]["source"].get("effective_compiler_context_sha256")
         expected_cases = ({"awready_disconnect", "rdata_bit_swap", "awid_truncation", "wrong_root_clock"}
                           if kind == "default" else {"cross_domain_clock"})
         cases = negative.get("cases", [])
         if (negative.get("evidence") != "replayed_actual_RTL_negative_exports"
+                or not re.fullmatch(r"[0-9a-f]{64}", str(compiler_context))
+                or negative.get("effective_compiler_context_sha256") != compiler_context
                 or negative.get("profile") != producer["profile"]
                 or negative.get("original_netlist_sha256") != receipt["graph_sha256"]
                 or negative.get("original_contract_sha256") != receipt["contract_sha256"]
@@ -373,7 +382,15 @@ def collect_published_pair(client, site_sha):
         raise ValueError("compact comparison archive digest mismatch")
     with ZipFile(io.BytesIO(raw)) as archive:
         check_archive(archive)
-        record = json.loads(archive.read(unique_member(archive, "comparison-record.json")))
+        record_member = unique_member(archive, "comparison-record.json")
+        record = json.loads(archive.read(record_member))
+        # These small capability samples retain their own evidence tiers and
+        # never alter the selected hardware pair's values or deltas.
+        from selected_diff_examples import verify_examples
+        prefix = PurePosixPath(record_member).parent
+        examples = json.loads(archive.read(str(prefix / "focused-review-examples.json")))
+        record["focused_review_examples"] = verify_examples(
+            examples, lambda member: archive.read(str(prefix / member)), expected_head=run["head_sha"])
     validate_pair_record(record, run["head_sha"])
     if (record["opt_in"]["run_id"], record["opt_in"]["attempt"]) != (run["id"], run["run_attempt"]):
         raise ValueError("compact comparison belongs to an older producer attempt")

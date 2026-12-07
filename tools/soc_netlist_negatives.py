@@ -222,7 +222,8 @@ def run_negatives(root: Path, profile: str, *, netlist: Path, meta: Path,
                   contract: Path, output: Path, netlist_binary: str = "slang-netlist",
                   report_binary: str = "slang-report", files_workspace: Path | None = None,
                   cases: tuple[str, ...] = DEFAULT_CASES) -> dict:
-    from design_netlist import _compiler_args, _hardware_parameters, _sram_warnings
+    from design_netlist import (_compiler_args, _hardware_parameters, _sram_warnings,
+                               effective_compiler_context)
     root = root.resolve()
     if profile not in ("chip-boot", COMBINED):
         raise ValueError("actual SoC RTL negatives support the existing default and combined selections")
@@ -242,6 +243,13 @@ def run_negatives(root: Path, profile: str, *, netlist: Path, meta: Path,
     source_manifest = json.loads(original_manifest)
     spec_raw, metadata_raw = contract.read_bytes(), meta.read_bytes()
     spec, metadata = json.loads(spec_raw), json.loads(metadata_raw)
+    context = effective_compiler_context(root, attested)
+    context_sha256 = hashlib.sha256(json.dumps(
+        context, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    if (metadata.get("effective_compiler_context") != context
+            or not isinstance(metadata.get("selected_parameter_source"), dict)
+            or metadata["selected_parameter_source"].get("effective_compiler_context_sha256") != context_sha256):
+        raise ValueError("positive export lacks the exact selected effective compiler context")
     mutations = {name: (mutate_top(original_top, CASES[name], profile), expected_link(spec, CASES[name]))
                  for name in cases}
     executable, reporter = shutil.which(netlist_binary), shutil.which(report_binary)
@@ -264,11 +272,13 @@ def run_negatives(root: Path, profile: str, *, netlist: Path, meta: Path,
                "files_workspace": str(files_workspace) if files_workspace else None}
     _prove(dict(request, kind="positive"), baseline)
     parameters, parameter_source = _hardware_parameters(
-        root, attested, top_names[0], baseline / "parameter-selection.json", reporter)
+        root, attested, top_names[0], baseline / "parameter-selection.json", reporter,
+        context=context)
     if (metadata.get("parameter_scope") != "selected_simulation_instance"
-            or parameters != metadata.get("parameter_overrides")):
+            or parameters != metadata.get("parameter_overrides")
+            or parameter_source.get("effective_compiler_context_sha256") != context_sha256):
         raise ValueError("positive export does not use the actual selected instance parameters")
-    args = _compiler_args(executable, "soc_top", attested["source_list"])
+    args = _compiler_args(executable, "soc_top", attested["source_list"], context=context)
     args += [f"-G{name}={value}" for name, value in sorted(parameters.items())]
     args += ["--threads", "1", "--save-netlist", str(netlist.resolve())]
     original_command = metadata.get("command")
@@ -279,6 +289,7 @@ def run_negatives(root: Path, profile: str, *, netlist: Path, meta: Path,
 
     def unchanged() -> None:
         if (selected(root, profile, files_workspace=files_workspace) != attested
+                or effective_compiler_context(root, attested) != context
                 or manifest_path.read_bytes() != original_manifest
                 or contract.read_bytes() != spec_raw or meta.read_bytes() != metadata_raw
                 or (baseline / "contract.json").read_bytes() != spec_raw
@@ -296,6 +307,7 @@ def run_negatives(root: Path, profile: str, *, netlist: Path, meta: Path,
                "original_selected_manifest_sha256": hashlib.sha256(original_manifest).hexdigest(),
                "unchanged_include_headers_sha256": source_manifest["include_headers_sha256"],
                "producer": producer, "parameter_overrides": parameters,
+               "effective_compiler_context": context,
                "selected_parameter_source": parameter_source,
                "requested_cases": list(cases), "cases": results,
                "all_requested_cases_rejected": False, "all_original_inputs_unchanged": False,
@@ -314,7 +326,7 @@ def run_negatives(root: Path, profile: str, *, netlist: Path, meta: Path,
             original_top.decode().splitlines(keepends=True), changed_top.decode().splitlines(keepends=True),
             fromfile=top_names[0], tofile=replacement.relative_to(root).as_posix())))
         graph = folder / "netlist.json"
-        command = _compiler_args(executable, "soc_top", source_list)
+        command = _compiler_args(executable, "soc_top", source_list, context=context)
         command += [f"-G{key}={value}" for key, value in sorted(parameters.items())]
         command += ["--threads", "1", "--save-netlist", str(graph)]
         record = {"name": name, "explanation": CASES[name].explanation,

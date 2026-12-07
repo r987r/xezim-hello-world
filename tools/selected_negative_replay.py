@@ -89,8 +89,15 @@ def _parameters(archive, original, report, metadata, root_coordinate, group_coor
             or not isinstance(overrides, dict) or overrides != metadata.get("parameter_overrides")
             or not isinstance(source, dict) or not isinstance(before, dict)):
         raise ValueError("negative export parameters differ from selected positive export")
+    context = report.get("effective_compiler_context")
+    if (not isinstance(context, dict) or not context
+            or context != metadata.get("effective_compiler_context")):
+        raise ValueError("negative effective compiler context differs from positive export")
+    context_sha256 = _sha(json.dumps(context, sort_keys=True, separators=(",", ":")).encode())
+    if source.get("effective_compiler_context_sha256") != context_sha256:
+        raise ValueError("negative parameter query lacks its effective compiler context digest")
     for key in ("evidence", "instance", "top_source", "top_source_sha256", "filelist_sha256",
-                "plan_sha256", "parameters_sha256"):
+                "plan_sha256", "parameters_sha256", "effective_compiler_context_sha256"):
         if key not in source or source[key] != before.get(key):
             raise ValueError("negative parameter provenance differs: " + key)
     if source["parameters_sha256"] != _sha(json.dumps(overrides, sort_keys=True, separators=(",", ":")).encode()):
@@ -289,4 +296,6 @@ def replay_negative_archive(archive: ZipFile, prefix: str, receipt: dict,
             "original_contract_sha256": receipt["contract_sha256"],
             "exporter_commit": receipt["exporter_commit"], "exporter_patch_sha256": _sha(patch),
             "exporter_binaries": dict(receipt["exporter_binaries"]), "cases": result,
+            "effective_compiler_context_sha256": _sha(json.dumps(
+                report["effective_compiler_context"], sort_keys=True, separators=(",", ":")).encode()),
             "cdc_qualified": False, "noc_routed_traffic_observed": False, "runtime_traffic_observed": False}

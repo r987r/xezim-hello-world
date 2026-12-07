@@ -1,5 +1,6 @@
 """Safety and rejection semantics for actual-source netlist negative controls."""
 import json
+import hashlib
 from pathlib import Path
 import sys
 import tempfile
@@ -100,6 +101,104 @@ class SourceMutationTests(unittest.TestCase):
             with self.subTest(spec=bad):
                 with self.assertRaises(ValueError):
                     negative.expected_link(bad, case)
+
+    def _compiler_context_fixture(self):
+        context = {"schema_version": 1, "engine": "cocotb", "simulator": "verilator",
+                   "effective_defines": ["COCOTB_SIM=1"]}
+        digest = hashlib.sha256(json.dumps(context, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        selected_folder = self.root / ".tools/selected"
+        selected_folder.mkdir(parents=True)
+        sources = selected_folder / "sources.f"
+        sources.write_text(str(self.original) + "\n")
+        (selected_folder / "selected-rtl-manifest.json").write_text(json.dumps({"include_headers_sha256": {}}))
+        attested = {"schema_version": 1, "profile": "chip-boot", "top": "full_chip_tb",
+                    "selected_source_sha256": {"gen/chip/soc_top.sv": negative._sha(self.original)},
+                    "source_list": sources, "source_count": 1,
+                    "filelist_sha256": negative._sha(sources), "plan_sha256": "a" * 64}
+        params = {"ProbeEnable": "1'b1"}
+        parameter_source = {"effective_compiler_context_sha256": digest}
+        query = Mock(return_value=(params, parameter_source))
+
+        def compiler_args(binary, top, filelist, *, context=None):
+            defines = context["effective_defines"] if context else []
+            return [binary, "--top", top, "-f", str(filelist), *["-D" + name for name in defines]]
+
+        compiler = Mock(side_effect=compiler_args)
+        effective = Mock(return_value=context)
+        frontend = types.SimpleNamespace(_compiler_args=compiler, _hardware_parameters=query,
+                                         _sram_warnings=lambda _: [], effective_compiler_context=effective)
+        binary = selected_folder / "slang-netlist"
+        reporter = selected_folder / "slang-report"
+        binary.write_bytes(b"unit frontend identity")
+        reporter.write_bytes(b"unit report identity")
+        graph = selected_folder / "netlist.json"
+        graph.write_text("{}\n")
+        metadata = {"effective_compiler_context": context, "selected_parameter_source": parameter_source,
+                    "parameter_scope": "selected_simulation_instance", "parameter_overrides": params,
+                    "output_sha256": negative._sha(graph),
+                    "command": [*compiler_args(str(binary), "soc_top", sources, context=context),
+                                "-GProbeEnable=1'b1", "--threads", "1", "--save-netlist", str(graph)]}
+        meta = selected_folder / "netlist.meta.json"
+        meta.write_text(json.dumps(metadata))
+        case = negative.CASES["awready_disconnect"]
+        contract = selected_folder / "contract.json"
+        contract.write_text(json.dumps({"schema_version": 3, "links": [
+            {"name": "compute1_data_awready", "source": case.source, "destination": case.destination,
+             "source_width": 1, "destination_width": 84}]}))
+        arguments = {"netlist": graph, "meta": meta, "contract": contract,
+                     "output": self.root / ".tools/rtl-negatives", "netlist_binary": str(binary),
+                     "report_binary": str(reporter), "cases": (case.name,)}
+        return arguments, attested, context, frontend
+
+    def test_runtime_context_reaches_parameter_query_and_every_negative_export(self):
+        arguments, attested, context, frontend = self._compiler_context_fixture()
+        original_list = attested["source_list"].read_bytes()
+
+        def export(command, **kwargs):
+            self.assertIn("-DCOCOTB_SIM=1", command)
+            self.assertIn("-GProbeEnable=1'b1", command)
+            Path(command[command.index("--save-netlist") + 1]).write_text("{}\n")
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with patch.dict(sys.modules, {"design_netlist": frontend}), \
+                patch.object(negative, "selected", return_value=attested), \
+                patch.object(negative.shutil, "which", side_effect=lambda name: name), \
+                patch.object(negative, "_prove", return_value={"rejected": True}), \
+                patch.object(negative.subprocess, "run", side_effect=export) as compiled:
+            report = negative.run_negatives(self.root, "chip-boot", **arguments)
+        self.assertEqual(report["effective_compiler_context"], context)
+        self.assertEqual(frontend._hardware_parameters.call_args.kwargs["context"], context)
+        self.assertEqual(frontend._compiler_args.call_count, 2)
+        self.assertTrue(all(call.kwargs["context"] == context for call in frontend._compiler_args.call_args_list))
+        compiled.assert_called_once()
+        self.assertEqual(attested["source_list"].read_bytes(), original_list)
+        self.assertEqual(self.original.read_bytes(), self.top)
+
+    def test_stale_or_changed_runtime_context_fails_before_negative_export(self):
+        arguments, attested, context, frontend = self._compiler_context_fixture()
+        metadata = json.loads(arguments["meta"].read_text())
+        metadata["effective_compiler_context"]["effective_defines"] = []
+        arguments["meta"].write_text(json.dumps(metadata))
+        with patch.dict(sys.modules, {"design_netlist": frontend}), \
+                patch.object(negative, "selected", return_value=attested), \
+                patch.object(negative, "_prove") as proof, \
+                patch.object(negative.subprocess, "run") as compiled:
+            with self.assertRaisesRegex(ValueError, "effective compiler context"):
+                negative.run_negatives(self.root, "chip-boot", **arguments)
+            proof.assert_not_called()
+            compiled.assert_not_called()
+        self.assertFalse(arguments["output"].exists())
+        metadata["effective_compiler_context"] = context
+        arguments["meta"].write_text(json.dumps(metadata))
+        frontend.effective_compiler_context.side_effect = [context, {**context, "effective_defines": []}]
+        with patch.dict(sys.modules, {"design_netlist": frontend}), \
+                patch.object(negative, "selected", return_value=attested), \
+                patch.object(negative.shutil, "which", side_effect=lambda name: name), \
+                patch.object(negative, "_prove", return_value={}), \
+                patch.object(negative.subprocess, "run") as compiled:
+            with self.assertRaisesRegex(ValueError, "original selected inputs or producer changed"):
+                negative.run_negatives(self.root, "chip-boot", **arguments)
+            compiled.assert_not_called()
 
 
 class ProofRejectionTests(unittest.TestCase):

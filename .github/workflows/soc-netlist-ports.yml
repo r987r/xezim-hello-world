@@ -18,6 +18,10 @@ on:
       - 'rtl/adapters/**'
       - 'toolchains/patches/slang-netlist-port-coordinates.patch'
       - 'tools/design_netlist.py'
+      - 'tools/selected_preprocessor.py'
+      - 'tools/sim_cocotb.py'
+      - 'tests/test_selected_preprocessor.py'
+      - 'tests/test_design_netlist.py'
       - 'tools/selected_rtl_provenance.py'
       - 'tools/signal_paths.py'
       - 'config/regression.yaml'
@@ -57,6 +61,11 @@ on:
       - 'tools/publish_site.py'
       - 'tools/compare_selected_elaboration.py'
       - 'tools/selected_negative_replay.py'
+      - 'tools/selected_diff_examples.py'
+      - 'tools/selected_width_example.py'
+      - 'tests/test_selected_diff_examples.py'
+      - 'tests/test_selected_width_example.py'
+      - 'tests/fixtures/selected-diff-examples/**'
       - 'tools/templates/site_explorer.html'
       - 'tests/test_compare_selected_elaboration.py'
       - 'tests/test_selected_negative_replay.py'
@@ -81,7 +90,7 @@ jobs:
         with: {python-version: '3.12'}
       - run: python3 -m pip install 'PyYAML==6.0.3'
       - name: Shared memory/SoC direct-port algorithm and negative contracts
-        run: python3 -m unittest tests.test_signal_paths tests.test_soc_netlist_ports tests.test_soc_port_contract tests.test_port_bit_evidence tests.test_soc_netlist_negatives tests.test_soc_dfi_inventory tests.test_real_netlist_contract tests.test_design_netlist -v
+        run: python3 -m unittest tests.test_signal_paths tests.test_soc_netlist_ports tests.test_soc_port_contract tests.test_port_bit_evidence tests.test_soc_netlist_negatives tests.test_soc_dfi_inventory tests.test_real_netlist_contract tests.test_design_netlist tests.test_selected_preprocessor -v
       - name: Compile the generic real-netlist adapter
         run: python3 -m py_compile tools/soc_netlist_ports.py tools/soc_port_contract.py tools/port_bit_evidence.py
 
@@ -105,6 +114,9 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m pip install -r requirements.txt
+          python3 -m pip install 'cocotb==1.9.2'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends verilator
           python3 tools/ip_fetch.py floonoc pulp_idma
           python3 -m pip install -e .tools/floonoc
           python3 tools/regress.py chip-boot --stage files | tee chip-boot-files.log
@@ -118,7 +130,7 @@ jobs:
           git rev-parse HEAD > .tools/connect46/checkout-commit.txt
           cp "$workspace/"{plan.json,sources.f,selected-rtl-manifest.json,identity.json} .tools/connect46/inputs/
           printf 'workspace=%s\n' "$workspace" >> "$GITHUB_OUTPUT"
-          python3 -m unittest tests.test_soc_netlist_ports tests.test_design_netlist -v
+          python3 -m unittest tests.test_soc_netlist_ports tests.test_design_netlist tests.test_selected_preprocessor -v
       - name: Build exact full-chip slang-netlist exporter (native graph v4)
         shell: bash
         run: |

@@ -543,6 +543,30 @@ def selected_csr_windows(configuration: dict) -> dict | None:
     return dict(sorted(result.items()))
 
 
+def selected_attachment_states(manifest: dict) -> dict:
+    """Project selected generator declarations; never infer active hardware."""
+    if (not isinstance(manifest, dict) or manifest.get("top") != "soc_top"
+            or not isinstance(manifest.get("peripheral_subsystems"), list)):
+        raise ValueError("missing selected peripheral attachment declarations")
+    values = {}
+    for row in manifest["peripheral_subsystems"]:
+        required = ("name", "ip", "local_data_noc", "local_config_noc", "rtl_attachment", "csr_attachment")
+        if (not isinstance(row, dict)
+                or any(not isinstance(row.get(key), str) or not row[key] for key in required)
+                or row["name"] in values):
+            raise ValueError("invalid or duplicate selected peripheral attachment")
+        for field, inactive, instance, module in (
+                ("rtl_attachment", "reserved_idle", "rtl_instance", "rtl_module"),
+                ("csr_attachment", "explicit_axi_error", "csr_instance", "csr_module")):
+            active = row[field].startswith("live_")
+            if (not active and row[field] != inactive
+                    or active and any(not isinstance(row.get(key), str) or not row[key] for key in (instance, module))
+                    or not active and any(key in row for key in (instance, module))):
+                raise ValueError("invalid selected peripheral attachment state")
+        values[row["name"]] = {key: value for key, value in sorted(row.items()) if key != "name"}
+    return dict(sorted(values.items()))
+
+
 def validate_elaborated_snapshot(snapshot: dict, receipt: dict | None = None) -> dict:
     """Validate a retained comparison projection without relabeling its source.
 
@@ -590,11 +614,14 @@ def validate_elaborated_snapshot(snapshot: dict, receipt: dict | None = None) ->
                 or origin.get("parameters_sha256") != _semantic_snapshot_digest(overrides)
                 or any(value not in ("1'b0", "1'b1") for value in overrides.values())
                 or not all(re.fullmatch(r"[0-9a-f]{64}", str(origin.get(key)))
-                           for key in ("plan_sha256", "top_source_sha256"))
+                           for key in ("plan_sha256", "top_source_sha256", "effective_compiler_context_sha256"))
                 or len(queries) != len(overrides)
                 or {q.get("name") for q in queries} != set(overrides)
                 or any(not re.fullmatch(r"[0-9a-f]{64}", str(q.get("output_sha256"))) for q in queries)):
             raise ValueError("unrecognized or unverified elaboration parameter selection")
+        from selected_preprocessor import validate_context_summary
+        validate_context_summary(parameters.get("effective_preprocessor_context"),
+                                 expected_sha256=origin["effective_compiler_context_sha256"])
     else:
         raise ValueError("unrecognized or unverified elaboration parameter selection")
     if not isinstance(snapshot.get("ports"), dict) or not snapshot["ports"]:
@@ -643,32 +670,83 @@ def validate_elaborated_snapshot(snapshot: dict, receipt: dict | None = None) ->
                 or not isinstance(declarations.get("configuration"), dict)
                 or not re.fullmatch(r"[0-9a-f]{64}", str(declarations.get("sha256")))):
             raise ValueError("invalid source-declared configuration evidence")
-    for key in ("clock_reset_bindings", "csr_map", "csr_windows"):
+    for key in ("clock_reset_bindings", "csr_map", "csr_windows", "source_attachments"):
         value = snapshot.get(key)
-        if key == "csr_windows" and value is None:
-            continue  # Older snapshots did not retain selected configuration bytes.
+        if key in ("csr_windows", "source_attachments") and value is None:
+            continue  # Older snapshots did not retain these selected source bytes.
         if not isinstance(value, dict) or value.get("status") not in ("available", "unavailable"):
             raise ValueError("missing comparison availability: " + key)
         expected = {"clock_reset_bindings": "selected_clock_reset_dependencies_not_polarity_or_cdc_safety",
                     "csr_map": "hash_verified_selected_csr_map_not_runtime_access",
-                    "csr_windows": "hash_verified_selected_csr_apertures_not_register_behavior"}[key]
+                    "csr_windows": "hash_verified_selected_csr_apertures_not_register_behavior",
+                    "source_attachments": "hash_verified_selected_attachment_declarations_not_bit_proof"}[key]
         if value["status"] == "available" and (value.get("evidence") != expected
-                or not isinstance(value.get("values"), dict) or (key != "csr_windows" and not value["values"])
+                or not isinstance(value.get("values"), dict)
+                or (key not in ("csr_windows", "source_attachments") and not value["values"])
                 or any(not isinstance(row, dict) for row in value["values"].values())):
             raise ValueError("invalid comparison evidence tier: " + key)
-        if (key in ("csr_map", "csr_windows") and value["status"] == "available"
+        if (key in ("csr_map", "csr_windows", "source_attachments") and value["status"] == "available"
                 and not re.fullmatch(r"[0-9a-f]{64}", str(value.get("sha256")))):
-            raise ValueError("missing selected CSR digest")
+            raise ValueError("missing selected source declaration digest")
         if key == "csr_windows" and value["status"] == "available":
             if (declarations.get("evidence") != "hash_verified_selected_configuration_not_wiring"
                     or value["sha256"] != declarations["sha256"]
                     or value["values"] != selected_csr_windows(declarations["configuration"])):
                 raise ValueError("CSR apertures differ from selected configuration evidence")
+        if key == "source_attachments" and value["status"] == "available":
+            if not isinstance(value.get("source_path"), str) or not value["source_path"]:
+                raise ValueError("missing selected attachment source path")
+            original = {"top": source["elaborated_top"], "peripheral_subsystems": [
+                {"name": name, **row} for name, row in value["values"].items()]}
+            if selected_attachment_states(original) != value["values"]:
+                raise ValueError("invalid selected attachment projection")
     if "contract_scope" in snapshot:
         scope = snapshot["contract_scope"]
         if not isinstance(scope, dict) or any(not isinstance(scope.get(key), list) for key in
                                               ("protocol_boundaries", "unverified_boundaries", "limitations")):
             raise ValueError("invalid selected contract scope")
+    if "dfi_boundary" in snapshot:
+        dfi = snapshot["dfi_boundary"]
+        if (not isinstance(dfi, dict) or dfi.get("status") != "available"
+                or dfi.get("evidence") != "selected_internal_dfi_alias_identity_not_phy_behavior"
+                or dfi.get("graph_sha256") != source["graph_sha256"]
+                or parameters.get("simulation_parameters_attested") is not True
+                or not re.fullmatch(r"[0-9a-f]{64}", str(dfi.get("effective_compiler_context_sha256")))
+                or dfi["effective_compiler_context_sha256"] !=
+                   parameters.get("source", {}).get("effective_compiler_context_sha256")
+                or not re.fullmatch(r"[0-9a-f]{64}", str(dfi.get("source_sha256")))
+                or snapshot["source_files"].get(dfi.get("source_file"), {}).get("sha256") != dfi.get("source_sha256")
+                or not re.fullmatch(r"[0-9a-f]{64}", str(dfi.get("frontend_report_sha256")))
+                or any(dfi.get(key) is not False for key in
+                       ("runtime_traffic_observed", "cdc_qualified", "physical_ddr_proven"))
+                or not isinstance(dfi.get("values"), dict) or not dfi["values"]):
+            raise ValueError("invalid selected DFI boundary evidence")
+        for name, value in dfi["values"].items():
+            if (not isinstance(value, dict) or type(value.get("phase")) is not int or value["phase"] < 0
+                    or not isinstance(value.get("field"), str)
+                    or name != f"dfi_p{value['phase']}_{value['field']}"
+                    or not all(isinstance(value.get(key), str) and value[key].startswith(source["elaborated_top"] + ".")
+                               for key in ("source", "destination"))
+                    or value.get("scope") not in (
+                        "exact_internal_symbol_alias_with_original_ingress_and_egress",
+                        "compiler_declared_unconsumed_internal_symbol_alias")
+                    or any(type(value.get(key)) is not int for key in
+                           ("declared_bit_count", "consumed_bit_count", "internal_model_consumed_bit_count"))
+                    or not 0 <= value["internal_model_consumed_bit_count"] <= value["consumed_bit_count"] <= value["declared_bit_count"]
+                    or value["declared_bit_count"] <= 0
+                    or value.get("consumer_class") != ("model" if value["internal_model_consumed_bit_count"] else
+                                                       "observation_only" if value["consumed_bit_count"] else "unconsumed")):
+                raise ValueError("invalid selected DFI alias or consumer scope")
+            expected_scope = ("exact_internal_symbol_alias_with_original_ingress_and_egress"
+                              if value["consumed_bit_count"] else "compiler_declared_unconsumed_internal_symbol_alias")
+            if value["scope"] != expected_scope:
+                raise ValueError("selected DFI alias scope differs from native consumers")
+            for key in ("source_slice", "destination_slice"):
+                bounds = value.get(key)
+                if (not isinstance(bounds, list) or len(bounds) != 2
+                        or any(type(bit) is not int or bit < 0 for bit in bounds)
+                        or bounds != [0, value["declared_bit_count"] - 1]):
+                    raise ValueError("invalid selected DFI bit coordinates")
     if "negative_controls" in snapshot:
         negatives = snapshot["negative_controls"]
         if (not isinstance(negatives, list) or not negatives
@@ -714,8 +792,8 @@ def elaborated_variant_difference(before: dict, after: dict) -> dict:
                           normalized_configuration(new["configuration"]))}
         if old["status"] == new["status"] == "available" and old["evidence"] == new["evidence"] else
         {"status": "unavailable", "before": old, "after": new})
-    for category in ("clock_reset_bindings", "csr_windows", "csr_map"):
-        unavailable = {"status": "unavailable", "reason": "selected source aperture bytes were not retained"}
+    for category in ("clock_reset_bindings", "csr_windows", "csr_map", "dfi_boundary", "source_attachments"):
+        unavailable = {"status": "unavailable", "reason": "selected evidence was not retained for this category"}
         old, new = before.get(category, unavailable), after.get(category, unavailable)
         result[category] = ({"status": "available", "evidence": old["evidence"],
                              **_compare_maps(old["values"], new["values"]),
@@ -744,6 +822,12 @@ def elaborated_variant_markdown(result: dict) -> str:
     else:
         lines += ["**Parameter scope:** compiler-evaluated selected simulation instances.", "",
                   "Parameter changes: " + json.dumps(result["parameter_selection"]["changes"], sort_keys=True), ""]
+        for side, label in (("before", "Default"), ("after", "Opt-in")):
+            context = result["parameter_selection"][side]["effective_preprocessor_context"]
+            lines += [label + " preprocessing: " + context["engine"] + "; Cocotb " +
+                      context["cocotb_version"] + "; " + context["native_version"] + "; context `" +
+                      context["context_sha256"] + "`.", "",
+                      "Effective defines: " + json.dumps(context["defines"], sort_keys=True), ""]
     for stage in ("before", "after"):
         source = result[stage]
         lines.append(f"- {stage}: {source['profile']} at `{source['tested_head']}`; "
@@ -759,11 +843,16 @@ def elaborated_variant_markdown(result: dict) -> str:
                 lines.append(f"- {status}: `{key}` — " + json.dumps(delta[side][key], sort_keys=True))
         for key, changes in delta["changed"].items():
             lines.append(f"- changed: `{key}` — " + json.dumps(changes, sort_keys=True))
-    for category in ("declarations", "clock_reset_bindings", "csr_windows", "csr_map"):
+    for category in ("declarations", "clock_reset_bindings", "csr_windows", "csr_map", "dfi_boundary", "source_attachments"):
         data = result[category]
         lines += ["", "## " + category.replace("_", " ").title(), ""]
         if data["status"] == "unavailable":
             lines.append("UNAVAILABLE: the required source-bound evidence is absent from at least one selected artifact.")
+            for stage in ("before", "after"):
+                side = data.get(stage, {})
+                if side.get("status") == "available":
+                    lines += [stage + " has its own selected evidence: " + side["evidence"],
+                              json.dumps(side, sort_keys=True)]
         else:
             lines += ["Evidence: " + data["evidence"], json.dumps(data, sort_keys=True)]
     for category in ("contract_scope", "negative_controls"):

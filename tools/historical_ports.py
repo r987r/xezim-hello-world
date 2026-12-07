@@ -40,7 +40,7 @@ def counts(record):
                 opt_in_only=len(opt_in.keys() - default.keys()))
 
 
-def selected_review_documents(archive, receipt, meta, identity, plan):
+def selected_review_documents(archive, receipt, meta, identity, plan, *, contract=None, manifest=None):
     """Read only hash-bound documents from the selected static export archive."""
     member = receipt.get("source_review_member")
     if member is None:
@@ -53,7 +53,8 @@ def selected_review_documents(archive, receipt, meta, identity, plan):
         raise ValueError("source-review documents belong to another selected invocation")
     maps = plan.get("report", {}).get("address_map", {})
     expected = {"base_soc": "config/soc.yaml", "selected_soc": maps.get("config"),
-                "csr_map": maps.get("csr_map")}
+                "csr_map": maps.get("csr_map"),
+                "chip_manifest": plan.get("report", {}).get("axi", {}).get("actors")}
     result = {}
     for kind, entry in review["documents"].items():
         if kind not in expected or not isinstance(entry, dict):
@@ -80,13 +81,32 @@ def selected_review_documents(archive, receipt, meta, identity, plan):
     if "csr_map" in result and ("selected_soc" not in result or
             result["csr_map"]["document"].get("config_sha256") != result["selected_soc"]["sha256"]):
         raise ValueError("selected CSR map does not match selected configuration")
+    if "chip_manifest" in result:
+        chip = result["chip_manifest"]
+        generated = (manifest or {}).get("generated_sha256", {})
+        if (not isinstance(contract, dict)
+                or chip["sha256"] != contract.get("selected_chip_manifest_sha256")
+                or chip["document"].get("top") != contract.get("elaborated_top")
+                or (chip["source_path"] in generated and generated[chip["source_path"]] != chip["sha256"])
+                or (chip["source_path"] != "gen/chip/manifest.json" and chip["source_path"] not in generated)):
+            raise ValueError("selected chip manifest differs from original source/contract identity")
     return result
 
 
-def verify_parameter_queries(archive, graph, metadata):
+def verify_parameter_queries(archive, graph, metadata, *, plan_raw=None, source_root=None):
     """Bind evaluated override values to the original compiler AST bytes."""
     if metadata.get("parameter_scope") is None:
         return  # Earlier exports made no selected-instance parameter claim.
+    from selected_preprocessor import verify_metadata_context
+    selection = None
+    if plan_raw is not None:
+        if (hashlib.sha256(plan_raw).hexdigest() != metadata.get("plan_sha256")
+                or metadata.get("effective_compiler_context", {}).get("plan_text", "").encode() != plan_raw):
+            raise ValueError("selected preprocessing context differs from original archived plan")
+        selection = {"plan": json.loads(plan_raw), "plan_sha256": metadata["plan_sha256"],
+                     "filelist_sha256": metadata["filelist_sha256"]}
+    verify_metadata_context(metadata, selection=selection,
+        runner_source=(Path(source_root) / "tools/sim_cocotb.py").read_bytes() if source_root is not None else None)
     source = metadata.get("selected_parameter_source", {})
     overrides = metadata.get("parameter_overrides")
     queries = source.get("queries")
@@ -116,9 +136,10 @@ def verify_parameter_queries(archive, graph, metadata):
 
 
 def semantic_snapshot(ports, witness, manifest, identity, receipt, *, source_root=None, metadata=None,
-                      project="xezim_soc_dv", review_documents=None):
+                      project="xezim_soc_dv", review_documents=None, dfi_inventory=None):
     """Retain exact evidence tiers; unavailable archived maps stay unavailable."""
     from design_explorer import (elaborated_port_signatures, elaborated_binding_key, normalized_configuration, selected_csr_windows,
+                                 selected_attachment_states,
                                  _semantic_snapshot_digest, validate_elaborated_snapshot)
 
     required = ("profile", "tested_head", "run_id", "attempt", "graph_sha256",
@@ -237,6 +258,9 @@ def semantic_snapshot(ports, witness, manifest, identity, receipt, *, source_roo
         "scope": "standalone_hardware_top_defaults", "simulation_parameters_attested": False,
         "reason": "historical hardware-only exports did not retain the simulation instance parameter overrides"}
     if metadata is not None and metadata.get("parameter_scope") is not None:
+        from selected_preprocessor import context_summary, verify_metadata_context
+        verify_metadata_context(metadata,
+            runner_source=(Path(source_root) / "tools/sim_cocotb.py").read_bytes() if source_root is not None else None)
         parameter_source = metadata.get("selected_parameter_source", {})
         overrides = metadata.get("parameter_overrides")
         if (metadata["parameter_scope"] != "selected_simulation_instance"
@@ -251,6 +275,7 @@ def semantic_snapshot(ports, witness, manifest, identity, receipt, *, source_roo
             raise ValueError("parameter overrides are not bound to the selected simulation")
         parameters = {"scope": "selected_simulation_instance", "simulation_parameters_attested": True,
                       "overrides": overrides,
+                      "effective_preprocessor_context": context_summary(metadata["effective_compiler_context"]),
                       "source": {k: v for k, v in parameter_source.items() if k != "queries"},
                       "queries": [{k: q[k] for k in ("name", "output", "output_sha256")}
                                   for q in parameter_source["queries"]]}
@@ -274,6 +299,42 @@ def semantic_snapshot(ports, witness, manifest, identity, receipt, *, source_roo
         body["negative_controls"] = witness["negative_controls"]
     if csr_windows is not None:
         body["csr_windows"] = csr_windows
+    if dfi_inventory is not None:
+        if (dfi_inventory.get("schema_version") != 2
+                or dfi_inventory.get("evidence") != "source_attested_selected_dfi_internal_alias_connectivity"
+                or dfi_inventory.get("profile") != receipt["profile"]
+                or dfi_inventory.get("netlist_sha256") != receipt["graph_sha256"]
+                or dfi_inventory.get("filelist_sha256") != receipt["filelist_sha256"]
+                or parameters.get("simulation_parameters_attested") is not True
+                or dfi_inventory.get("effective_compiler_context_sha256") !=
+                   parameters.get("source", {}).get("effective_compiler_context_sha256")
+                or dfi_inventory.get("parameter_overrides") != parameters.get("overrides")):
+            raise ValueError("DFI boundary belongs to another selected elaboration")
+        native = dfi_inventory["connectivity"]
+        values = {}
+        for check in native["checks"]:
+            key = check["name"]
+            if key in values:
+                raise ValueError("duplicate selected DFI alias")
+            values[key] = {field: check[field] for field in (
+                "phase", "field", "source", "destination", "source_slice", "destination_slice",
+                "declared_bit_count", "consumed_bit_count", "internal_model_consumed_bit_count",
+                "consumer_class", "scope")}
+        selected_source = coordinate(dfi_inventory["selected_ddr_source"])
+        body["dfi_boundary"] = {"status": "available",
+            "evidence": "selected_internal_dfi_alias_identity_not_phy_behavior",
+            "source_file": selected_source, "source_sha256": dfi_inventory["selected_ddr_source_sha256"],
+            "graph_sha256": receipt["graph_sha256"],
+            "effective_compiler_context_sha256": dfi_inventory["effective_compiler_context_sha256"],
+            "frontend_report_sha256": dfi_inventory["frontend_report_sha256"],
+            "values": dict(sorted(values.items())),
+            "runtime_traffic_observed": False, "cdc_qualified": False, "physical_ddr_proven": False}
+    if "chip_manifest" in review_documents:
+        chip = review_documents["chip_manifest"]
+        body["source_attachments"] = {
+            "status": "available", "evidence": "hash_verified_selected_attachment_declarations_not_bit_proof",
+            "sha256": chip["sha256"], "source_path": chip["source_path"],
+            "values": selected_attachment_states(chip["document"])}
     result = {**body, "snapshot_sha256": _semantic_snapshot_digest(body)}
     return validate_elaborated_snapshot(result, receipt)
 
@@ -351,7 +412,8 @@ def replay(path, receipt, *, include_semantics=False, source_root=None, project=
         plan_raw = archive.read(inputs + "plan.json")
         if hashlib.sha256(plan_raw).hexdigest() != meta["plan_sha256"]:
             raise ValueError("archived selected plan digest mismatch")
-        documents = selected_review_documents(archive, receipt, meta, identity, json.loads(plan_raw))
+        documents = selected_review_documents(archive, receipt, meta, identity, json.loads(plan_raw),
+                                              contract=contract, manifest=manifest)
         if contract.get("schema_version") == 3:
             from soc_ir import compile_source_ir
             base = documents.get("base_soc")
@@ -366,10 +428,16 @@ def replay(path, receipt, *, include_semantics=False, source_root=None, project=
             if any(witness.get(key) != contract.get(key) for key in
                    ("protocol_boundaries", "unverified_boundaries", "limitations")):
                 raise ValueError("archived witness changed the declared contract scope")
-        verify_parameter_queries(archive, graph, meta)
+        verify_parameter_queries(archive, graph, meta, plan_raw=plan_raw, source_root=source_root)
+        dfi = None
+        if receipt.get("dfi_inventory_member") is not None:
+            from soc_dfi_inventory import replay_archive
+            dfi = replay_archive(archive, receipt["dfi_inventory_member"], netlist=graph_path,
+                                 metadata_raw=archive.read(graph + ".meta.json"),
+                                 witness_raw=archive.read(receipt["witness_member"]))
         return {"ports": ports, "semantic_snapshot": semantic_snapshot(
             ports, witness, manifest, identity, receipt, source_root=source_root, metadata=meta,
-            review_documents=documents, project=project)}
+            review_documents=documents, project=project, dfi_inventory=dfi)}
 
 
 def main():

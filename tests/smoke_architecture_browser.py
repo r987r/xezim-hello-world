@@ -51,6 +51,37 @@ def main():
         """)
         bindings=driver.find_elements(By.CSS_SELECTOR,'#arch-semantic-comparison table[data-semantic-category="direct_bindings"] tbody tr')
         assert len(bindings)==len(semantic["direct_bindings"]["before"].keys()|semantic["direct_bindings"]["after"].keys())
+        dfi = semantic.get('dfi_boundary', {})
+        if dfi.get('status') == 'unavailable':
+            available = [dfi[stage] for stage in ('before', 'after')
+                         if dfi.get(stage, {}).get('status') == 'available']
+            dfi_rows = driver.find_elements(By.CSS_SELECTOR, '#arch-semantic-comparison table[data-semantic-category="dfi_aliases"] tbody tr')
+            assert len(dfi_rows) == sum(len(side['values']) for side in available), 'missing original DFI alias rows'
+            if available:
+                driver.execute_script("""
+                    document.querySelector('#arch-semantic-comparison table[data-semantic-category="dfi_aliases"]')
+                      .closest('details').open=true;
+                """)
+                text = historical.text
+                assert 'passive observation only' in text and 'no native consumer' in text
+                assert 'physical DDR operation' in text
+        record=json.loads((args.page.resolve().parent/'data/design-a-historical-ports.json').read_text())
+        if 'qualification' in record:
+            driver.execute_script("document.getElementById('arch-rtl-negative-replay').open=true")
+            negative=driver.find_element(By.ID,'arch-rtl-negative-replay').text
+            for side in ('default','opt_in'):
+                for case in record[side]['rtl_negative_replay']['cases']:
+                    assert case['name'] in negative and case['reverified_diagnostic'] in negative
+            examples = record['focused_review_examples']
+            assert examples == json.loads((args.page.resolve().parent/'data/focused-review-examples.json').read_text())
+            assert examples['source_head'] == record['qualification']['tested_head']
+            driver.execute_script("document.getElementById('arch-focused-review-examples').open=true")
+            example_panel = driver.find_element(By.ID, 'arch-focused-review-examples')
+            example_text = example_panel.text.lower()
+            assert 'compiler' in example_text and 'fixture' in example_text and 'historical' in example_text
+            example_links = [item.get_attribute('href') for item in example_panel.find_elements(By.CSS_SELECTOR, 'a')]
+            assert any('/actions/runs/' + str(record['qualification']['comparison_run_id']) + '/attempts/' in url
+                       for url in example_links), 'focused examples lost original CI run link'
         driver.execute_script("document.getElementById('arch-historical-port-comparison').open=false")
         directory=driver.find_element(By.ID,"arch-directory")
         directory_labels=directory.text
@@ -250,6 +281,14 @@ def main():
         assert dims["right"]<=dims["viewport"], "semantic evidence panel overflows mobile viewport"
         assert dims["scroll"]>dims["client"], "mobile semantic rows are not horizontally scrollable"
         driver.save_screenshot(str(args.screenshots/"06-semantic-comparison-mobile.png"))
+        if 'qualification' in record:
+            dims = driver.execute_script("""
+                const examples=document.getElementById('arch-focused-review-examples');
+                examples.open=true; examples.scrollIntoView();
+                return {right:examples.getBoundingClientRect().right, viewport:innerWidth};
+            """)
+            assert dims['right'] <= dims['viewport'], 'focused review examples overflow mobile viewport'
+            driver.save_screenshot(str(args.screenshots/'07-focused-review-examples-mobile.png'))
         homepage=args.page.resolve().parent/"soc-overview.html"
         driver.get(homepage.as_uri())
         wait.until(lambda d:d.execute_script(

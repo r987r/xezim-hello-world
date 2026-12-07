@@ -30,6 +30,21 @@ def _symbol(value, label):
     return value["path"]
 
 
+def _identity_parts(node):
+    """The common native certificate validation for port and symbol cuts."""
+    if (node.get("kind") != "Assignment" or not isinstance(node.get("bitIdentity"), dict)
+            or "bitDependencies" in node):
+        raise ConnectivityEvidenceError("missing/conflicting compiler Assignment.bitIdentity")
+    certificate = node["bitIdentity"]
+    source = _symbol(certificate.get("sourceSymbol"), "Assignment.bitIdentity")
+    destination = _symbol(certificate.get("destinationSymbol"), "Assignment.bitIdentity")
+    source_bounds = _range(certificate.get("sourceBounds"), "Assignment.bitIdentity")
+    destination_bounds = _range(certificate.get("destinationBounds"), "Assignment.bitIdentity")
+    if source_bounds[1] - source_bounds[0] != destination_bounds[1] - destination_bounds[0]:
+        raise ConnectivityEvidenceError("non-identity compiler Assignment.bitIdentity widths")
+    return source, destination, source_bounds, destination_bounds
+
+
 @dataclass(frozen=True)
 class BitLink:
     name: str
@@ -363,12 +378,8 @@ class Evidence:
                 if not relevant:
                     raise ConnectivityEvidenceError("missing enabled driver for original destination bit")
             elif node.get("kind") == "Assignment" and isinstance(node.get("bitIdentity"), dict):
-                certificate = node["bitIdentity"]
-                a, b = _range(certificate.get("sourceBounds"), "Assignment.bitIdentity")
-                c, d = _range(certificate.get("destinationBounds"), "Assignment.bitIdentity")
-                source_symbol = _symbol(certificate.get("sourceSymbol"), "Assignment.bitIdentity")
-                destination_symbol = _symbol(certificate.get("destinationSymbol"), "Assignment.bitIdentity")
-                if b - a != d - c or symbol != destination_symbol or not c <= bit <= d:
+                source_symbol, destination_symbol, (a, b), (c, d) = _identity_parts(node)
+                if symbol != destination_symbol or not c <= bit <= d:
                     raise ConnectivityEvidenceError("edge does not match compiler Assignment.bitIdentity")
                 wanted = a + bit - c
                 origins, relevant = set(), 0
@@ -437,6 +448,162 @@ class Evidence:
                                                       for n in sorted(used_conditionals)],
                 "condition": link.condition,
                 "scope": scope}
+
+
+class SymbolEvidence:
+    """Single continuous aliases between compiler-reported internal symbols.
+
+    Internal symbols are cuts in the native dependency graph, not fabricated
+    Port or Variable nodes. Upstream production and downstream use may be
+    procedural. Equality is proved only across each certified continuous
+    assignment, including every original ingress and destination driver.
+    """
+
+    def __init__(self, data, symbols):
+        if data.get("version") != 4 or not isinstance(symbols, dict) or not symbols:
+            raise ConnectivityEvidenceError("internal symbol evidence requires native schema v4 and geometry")
+        self.nodes, _ = _validated_nodes(data, inventory_only=True)
+        self.file_table = data["fileTable"]
+        self.symbols = symbols
+        self.aliases = {}
+        for node in self.nodes.values():
+            certificate = node.get("bitIdentity")
+            if isinstance(certificate, dict):
+                destination = certificate.get("destinationSymbol", {}).get("path")
+                if destination in symbols:
+                    self.aliases.setdefault(destination, []).append(node)
+        alias_ids = {node["id"] for group in self.aliases.values() for node in group}
+        self.edges, self.incoming, self.outgoing, self.symbol_edges = {}, {}, {}, {}
+        for index, edge in enumerate(_validated_edges(data, self.nodes)):
+            if type(edge.get("disabled", False)) is not bool:
+                raise ConnectivityEvidenceError("invalid native edge disabled flag")
+            if edge.get("disabled", False):
+                continue
+            symbol = edge.get("symbol", {}).get("path")
+            if symbol in symbols or edge["target"] in alias_ids or edge["source"] in alias_ids:
+                self.edges[index] = edge
+                self.incoming.setdefault(edge["target"], []).append(index)
+                self.outgoing.setdefault(edge["source"], []).append(index)
+                if symbol in symbols:
+                    self.symbol_edges.setdefault(symbol, []).append(index)
+
+    @classmethod
+    def read(cls, path, symbols):
+        return cls(_graph_data(Path(path)), symbols)
+
+    def altered(self, *, nodes=None, edges=None, removed=()):
+        """Revalidate mutations of the original retained native records."""
+        native_edges = {**self.edges, **(edges or {})}
+        for index in removed:
+            native_edges.pop(index, None)
+        ids = {node["id"] for group in self.aliases.values() for node in group}
+        ids.update(edge[key] for edge in native_edges.values() for key in ("source", "target"))
+        native_nodes = {identifier: self.nodes[identifier] for identifier in ids}
+        native_nodes.update(nodes or {})
+        return SymbolEvidence({"version": 4, "fileTable": self.file_table,
+                               "nodes": list(native_nodes.values()),
+                               "edges": list(native_edges.values())}, self.symbols)
+
+    def _location(self, location):
+        if (not isinstance(location, dict) or type(location.get("fileIndex")) is not int
+                or not 0 <= location["fileIndex"] < len(self.file_table)
+                or type(location.get("line")) is not int or location["line"] < 1
+                or type(location.get("column")) is not int or location["column"] < 1):
+            raise ConnectivityEvidenceError("internal symbol certificate lacks original source location")
+        return f"{self.file_table[location['fileIndex']]}:{location['line']}:{location['column']}"
+
+    def prove(self, link):
+        try:
+            source, destination, width = link["source"], link["destination"], link["width"]
+            if type(width) is not int or not 1 <= width <= 65536 or source == destination:
+                raise ConnectivityEvidenceError("invalid internal symbol geometry")
+            for path in (source, destination):
+                row = self.symbols.get(path, {})
+                if row.get("width") != width or row.get("driver_count", 0) < 1:
+                    raise ConnectivityEvidenceError("missing/mismatched frontend internal symbol geometry")
+            if self.symbols[destination]["driver_count"] != 1:
+                raise ConnectivityEvidenceError("competing frontend driver on internal destination symbol")
+            candidates = self.aliases.get(destination, [])
+            if len(candidates) != 1:
+                raise ConnectivityEvidenceError("missing/competing certified internal symbol assignment")
+            node = candidates[0]
+            actual_source, actual_destination, source_bounds, destination_bounds = _identity_parts(node)
+            bounds = (0, width - 1)
+            if (actual_source != source or actual_destination != destination
+                    or source_bounds != bounds or destination_bounds != bounds):
+                raise ConnectivityEvidenceError("internal symbol bit identity differs from declared field mapping")
+            certificate = node["bitIdentity"]
+            for side, path in (("sourceSymbol", source), ("destinationSymbol", destination)):
+                if self._location(certificate[side].get("location")) != self.symbols[path]["location"]:
+                    raise ConnectivityEvidenceError("internal symbol certificate differs from original frontend location")
+            location = self._location(node.get("location"))
+            if location.rsplit(":", 2)[0] != self.symbols[destination]["location"].rsplit(":", 2)[0]:
+                raise ConnectivityEvidenceError("internal symbol assignment is outside the selected source")
+            incoming = self.incoming.get(node["id"], [])
+            source_driver_bits, ingress_bits = {}, {}
+            for index in self.symbol_edges.get(source, []):
+                edge = self.edges[index]
+                low, high = _range(edge.get("bounds"), "internal source symbol edge")
+                if high >= width:
+                    raise ConnectivityEvidenceError("original internal source edge exceeds frontend width")
+                source_driver_bits.setdefault(edge["source"], set()).update(range(low, high + 1))
+            for index in incoming:
+                edge = self.edges[index]
+                low, high = _range(edge.get("bounds"), "internal alias ingress")
+                if (_symbol(edge.get("symbol"), "internal alias ingress") != source
+                        or edge.get("edgeKind", "None") != "None" or high >= width
+                        or edge["source"] == node["id"]
+                        or self.nodes[edge["source"]].get("kind") == "Constant"):
+                    raise ConnectivityEvidenceError("competing/control driver on certified internal alias")
+                ingress_bits.setdefault(edge["source"], set()).update(range(low, high + 1))
+            if (not ingress_bits or set().union(*ingress_bits.values()) != set(range(width))
+                    or ingress_bits != source_driver_bits):
+                raise ConnectivityEvidenceError("missing original internal alias ingress or source driver bits")
+            outgoing = self.outgoing.get(node["id"], [])
+            consumed_bits, model_bits = set(), set()
+            model_edges, outside_edges = [], []
+            model_file = self.symbols[destination]["location"].rsplit(":", 2)[0]
+            for index in self.symbol_edges.get(destination, []):
+                edge = self.edges[index]
+                if edge["source"] != node["id"]:
+                    raise ConnectivityEvidenceError("competing original driver on internal destination symbol")
+            for index in outgoing:
+                edge = self.edges[index]
+                low, high = _range(edge.get("bounds"), "internal alias egress")
+                if (_symbol(edge.get("symbol"), "internal alias egress") != destination
+                        or edge.get("edgeKind", "None") != "None" or high >= width
+                        or edge["target"] == node["id"]):
+                    raise ConnectivityEvidenceError("uncertified internal destination consumer coordinates")
+                consumed_bits.update(range(low, high + 1))
+                target_file = self._location(self.nodes[edge["target"]].get("location")).rsplit(":", 2)[0]
+                if target_file == model_file:
+                    model_bits.update(range(low, high + 1))
+                    model_edges.append(index)
+                else:
+                    outside_edges.append(index)
+            if link["consumer_required"] and model_bits != set(range(width)):
+                raise ConnectivityEvidenceError("missing original internal model consumer bits")
+            if not link["consumer_required"] and model_bits:
+                raise ConnectivityEvidenceError("declared unconsumed model field gained a model consumer; review the contract")
+        except ConnectivityEvidenceError as error:
+            raise ConnectivityEvidenceError(link["name"] + ": " + str(error)) from error
+        return {"name": link["name"], "protocol": "dfi", "phase": link["phase"], "field": link["field"],
+                "source": source, "destination": destination, "source_slice": list(bounds),
+                "destination_slice": list(bounds), "declared_bit_count": width,
+                "consumed_bit_count": len(consumed_bits), "consumer_observed": bool(consumed_bits),
+                "internal_model_consumed_bit_count": len(model_bits),
+                "internal_model_consumer_observed": bool(model_bits),
+                "outside_controller_only": bool(consumed_bits) and not model_bits,
+                "consumer_class": ("model" if model_bits else "observation_only" if consumed_bits else "unconsumed"),
+                "source_frontend_symbol": self.symbols[source],
+                "destination_frontend_symbol": self.symbols[destination],
+                "assignment_identity_witness": {"node": node["id"], "location": location, **certificate},
+                "original_ingress_edges": [{"edge_index": i, **self.edges[i]} for i in incoming],
+                "original_egress_edges": [{"edge_index": i, **self.edges[i]} for i in outgoing],
+                "internal_model_consumer_edge_indices": model_edges,
+                "outside_controller_consumer_edge_indices": outside_edges,
+                "scope": ("exact_internal_symbol_alias_with_original_ingress_and_egress" if consumed_bits
+                          else "compiler_declared_unconsumed_internal_symbol_alias")}
 
 
 def negative_controls(evidence, declarations, proofs):
