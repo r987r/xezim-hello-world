@@ -4,6 +4,8 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'tools/hardware_build.py'
+      - 'config/hardware-builds.yaml'
       - 'config/soc.yaml'
       - 'tools/subsystem_fabric.py'
       - 'tools/subsystem_plugin_contract.py'

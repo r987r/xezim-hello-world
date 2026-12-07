@@ -27,9 +27,12 @@ class CombinedGeneratorTests(unittest.TestCase):
         self.root = Path(self.tmp.name).resolve()
         (self.root / "config").mkdir()
         (self.root / "config/soc.yaml").write_text("name: xezim_soc_dv\n")
+        definition = yaml.safe_load((ROOT / "config/regression.yaml").read_text())["tests"][
+            publisher.PROFILE]
         (self.root / "config/regression.yaml").write_text(
-            "tests:\n  chip-ethernet-ddr-pcie:\n"
-            "    top: full_chip_tb\n    firmware_mode: ethernet_ddr_pcie\n")
+            yaml.safe_dump({"tests": {publisher.PROFILE: definition}}))
+        shutil.copyfile(ROOT / "config/hardware-builds.yaml",
+                        self.root / "config/hardware-builds.yaml")
         self.files = {
             publisher.SOURCE_ROOT + "variant/soc_top.sv": (
                 b'module soc_top;\n  .InitFile("' +

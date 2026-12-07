@@ -6,6 +6,7 @@ on:
     paths:
       - 'config/fabric_latency.yaml'
       - 'config/regression.yaml'
+      - 'config/hardware-builds.yaml'
       - 'config/stimulus/tests.yaml'
       - 'tools/fabric_benchmark.py'
       - 'dv/common/fabric_latency.py'
@@ -15,6 +16,7 @@ on:
       - 'dv/full_chip/test_latency.py'
       - 'tools/fabric_report.py'
       - 'tools/regress.py'
+      - 'tools/hardware_build.py'
       - 'tools/run_workspace.py'
       - 'tools/test_identity.py'
       - 'tools/axi_report.py'

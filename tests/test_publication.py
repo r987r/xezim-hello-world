@@ -470,16 +470,71 @@ class PublicationTests(unittest.TestCase):
     def test_historical_port_counts_follow_project_a_archive_projection(self):
         record = json.loads((ROOT/site.historical_ports.RECORD).read_text())
         template = (ROOT/'tools/templates/site_explorer.html').read_text()
+        # The original inventory-only renderer still derives its counts.
+        # A retained semantic snapshot must instead reject changed projections.
+        for key in ('default', 'opt_in'):
+            record[key].pop('semantic_snapshot', None)
+        original_counts = site.historical_ports.counts(record)
         default, opt_in = (record[key]['ports'] for key in ('default', 'opt_in'))
         common = next(path for path in default if path in opt_in)
         opt_in[common][0][1] += 1
         opt_in['soc_top.receipt_fixture_only'] = [['In', 0, 0]]
         rendered = site.render_historical_ports(template, record, 'r987r/xezim-hello-world')
-        self.assertIn('Opt-in: 131.', rendered)
-        self.assertIn('92 shared paths had the same recorded directions and bit ranges', rendered)
+        self.assertIn(f"Opt-in: {original_counts['opt_in'] + 1}.", rendered)
+        self.assertIn(f"{original_counts['unchanged'] - 1} shared paths had the same recorded directions and bit ranges", rendered)
         self.assertIn('1 shared path differed', rendered)
-        self.assertIn('added 38 paths', rendered)
+        self.assertIn(f"added {original_counts['opt_in_only'] + 1} paths", rendered)
         self.assertIn('not the sources published on this page', rendered)
+
+    def test_historical_semantics_reject_mixed_projection_and_publish_actual_rows(self):
+        record = json.loads((ROOT/site.historical_ports.RECORD).read_text())
+        rendered = site.render_historical_semantics(record)
+        semantic = site.historical_semantic_difference(record)
+        self.assertIn('data-semantic-category="ports"', rendered)
+        self.assertIn(f"{semantic['direct_bindings']['unchanged']} unchanged", rendered)
+        if semantic['csr_map']['status'] == 'unavailable':
+            self.assertIn('Selected CSR register values: unavailable', rendered)
+        if not semantic['parameter_selection']['matches_simulation_parameters']:
+            self.assertIn('standalone hardware-top defaults', rendered)
+            self.assertIn('simulation’s parameterized DUT', rendered)
+        else:
+            self.assertIn('selected simulation instances', rendered)
+        self.assertIn('data/design-a-semantic-diff.md', rendered)
+        common = next(iter(record['default']['ports']))
+        record['default']['ports'][common][0][1] += 1
+        with self.assertRaisesRegex(ValueError, 'differs from retained Port projection'):
+            site.render_historical_semantics(record)
+
+    def test_selected_csr_windows_render_without_inventing_default_registers(self):
+        from design_explorer import selected_csr_windows, _semantic_snapshot_digest
+
+        record = json.loads((ROOT/site.historical_ports.RECORD).read_text())
+        for key, size in (('default', '0x1000'), ('opt_in', '0x4000')):
+            snapshot = record[key]['semantic_snapshot']
+            declaration = snapshot['declarations']
+            declaration['evidence'] = 'hash_verified_selected_configuration_not_wiring'
+            window = next(row for row in declaration['configuration']['address_map']['config']
+                          if row['name'] == 'memory0.ctrl')
+            window['size'] = size
+            snapshot['csr_windows'] = {
+                'status': 'available', 'evidence': 'hash_verified_selected_csr_apertures_not_register_behavior',
+                'sha256': declaration['sha256'], 'values': selected_csr_windows(declaration['configuration'])}
+            snapshot['csr_map'] = ({'status': 'unavailable', 'reason': 'not declared by this selected plan'}
+                                   if key == 'default' else {
+                                       'status': 'available', 'evidence': 'hash_verified_selected_csr_map_not_runtime_access',
+                                       'sha256': 'a' * 64,
+                                       'values': {'register:memory0.ctrl.fixture': {'address': '0x40030000'}}})
+            snapshot['snapshot_sha256'] = _semantic_snapshot_digest(
+                {name: value for name, value in snapshot.items() if name != 'snapshot_sha256'})
+        rendered = site.render_historical_semantics(record)
+        self.assertIn('data-semantic-category="csr_windows"', rendered)
+        self.assertIn('0x1000', rendered)
+        self.assertIn('0x4000', rendered)
+        self.assertIn('not register behavior or runtime address decoding', rendered)
+        self.assertIn('Selected CSR register values: unavailable', rendered)
+        self.assertIn('Opt-in: archived selected csr register values', rendered)
+        self.assertIn('unavailable side does not establish an empty map or missing hardware', rendered)
+        self.assertNotIn('data-semantic-category="csr_map"', rendered)
 
     def test_complete_offline_site_links_are_relative_and_exist(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -574,23 +629,29 @@ class PublicationTests(unittest.TestCase):
             # The site fixture SHA differs from both tested heads. The
             # comparison can be shown, but only as historical artifact evidence.
             historical = explorer.split('id="arch-historical-port-comparison"', 1)[1].split('</details>', 1)[0]
+            retained = json.loads((ROOT/site.historical_ports.RECORD).read_text())
+            retained_counts = site.historical_ports.counts(retained)
             self.assertIn('Design A: historical elaborated top-level ports', historical)
-            self.assertIn('Default: 93 top-level port paths. Opt-in: 130.', historical)
-            self.assertIn('added 37 paths', historical)
-            self.assertIn('93 shared paths had the same recorded directions and bit ranges', historical)
-            self.assertIn('0 shared paths differed', historical)
+            self.assertIn(f"Default: {retained_counts['default']} top-level port paths. Opt-in: {retained_counts['opt_in']}.", historical)
+            self.assertIn(f"added {retained_counts['opt_in_only']} paths", historical)
+            self.assertIn(f"{retained_counts['unchanged']} shared paths had the same recorded directions and bit ranges", historical)
             self.assertIn('href="data/design-a-historical-ports.json"', historical)
             self.assertEqual(json.loads((output/'data/design-a-historical-ports.json').read_text()),
                              json.loads((ROOT/site.historical_ports.RECORD).read_text()))
+            semantic = json.loads((output/'data/design-a-semantic-diff.json').read_text())
+            self.assertEqual(semantic, site.historical_semantic_difference(retained))
+            self.assertEqual(len(semantic['ports']['added']), retained_counts['opt_in_only'])
+            if not semantic['parameter_selection']['matches_simulation_parameters']:
+                self.assertIn('standalone hardware-top defaults',
+                              (output/'data/design-a-semantic-diff.md').read_text())
             self.assertIn('not the sources published on this page', historical)
             self.assertIn('traffic or Design B', historical)
-            self.assertIn('46696675434/attempts/1', historical)
-            self.assertIn('46802889477/attempts/1', historical)
             self.assertNotIn('/artifacts/', historical)
-            self.assertIn('default ZIP (15515210415)', historical)
-            self.assertIn('opt-in ZIP (15566753309)', historical)
-            self.assertIn('datetime="2027-03-01T16:53:43Z"', historical)
-            self.assertIn('datetime="2026-12-16T03:37:07Z"', historical)
+            for key, label in (('default', 'default'), ('opt_in', 'opt-in')):
+                source = retained[key]
+                self.assertIn(f"{source['run_id']}/attempts/{source['attempt']}", historical)
+                self.assertIn(f"{label} ZIP ({source['artifact_id']})", historical)
+                self.assertIn(f'datetime="{source["expires_at"]}"', historical)
             self.assertNotIn('PASS', historical)
             bindings=json.loads((output/'data/rtl-instance-bindings.json').read_text())
             self.assertIn('compute0.cpu', bindings)

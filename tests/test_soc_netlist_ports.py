@@ -1,5 +1,6 @@
 """Direct SoC port evidence reuses exact selected-slang memory bit checker."""
 import hashlib
+import copy
 import json
 from pathlib import Path
 import sys
@@ -161,6 +162,26 @@ class SocDirectPortTests(unittest.TestCase):
         self.netlist.unlink()
         with self.assertRaises(FileNotFoundError):
             self.check()
+
+    def test_offline_selected_parameters_require_the_exact_preprocessing_commands(self):
+        from soc_netlist_ports import verified_parameters
+        from tests.test_selected_preprocessor import compiler_metadata_fixture, fixture_runner_pin
+        with fixture_runner_pin():
+            meta, originals = compiler_metadata_fixture()
+            for basename, raw in originals.items():
+                (self.root / basename).write_bytes(raw)
+            selection = {key: meta[key] for key in ("top", "selected_source_sha256", "plan_sha256", "filelist_sha256")}
+            selection["source_list"] = Path("/original/sources.f")
+            self.assertEqual(verified_parameters(meta, self.root, selection), {"DmaEnable": "1'b1"})
+            for missing in ("query_define", "context_digest"):
+                bad = copy.deepcopy(meta)
+                source = bad["selected_parameter_source"]
+                if missing == "query_define":
+                    source["queries"][0]["command"].remove("-DCOCOTB_SIM=1")
+                else:
+                    source.pop("effective_compiler_context_sha256")
+                with self.assertRaisesRegex(ConnectivityEvidenceError, "unqualified selected preprocessing context"):
+                    verified_parameters(bad, self.root, selection)
 
 
 if __name__=="__main__":

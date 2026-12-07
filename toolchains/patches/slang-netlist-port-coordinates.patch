@@ -1,0 +1,1301 @@
+diff --git a/include/netlist/NetlistNode.hpp b/include/netlist/NetlistNode.hpp
+index 28e32f9..03bd87b 100644
+--- a/include/netlist/NetlistNode.hpp
++++ b/include/netlist/NetlistNode.hpp
+@@ -5,6 +5,7 @@
+ #include <string>
+ #include <string_view>
+ #include <utility>
++#include <vector>
+ 
+ #include "netlist/DirectedGraph.hpp"
+ #include "netlist/DriverBitRange.hpp"
+@@ -141,11 +142,22 @@ private:
+ 
+ class Port : public NetlistNode {
+ public:
++  /// An exact structural formal-to-actual mapping. Dependency edge bounds
++  /// alone use the parent symbol's coordinates, which cannot identify an
++  /// element of a packed formal array. Opaque / conditional bindings do
++  /// not have this annotation.
++  struct Binding {
++    SymbolReference const *symbol;
++    DriverBitRange portBounds;
++    DriverBitRange symbolBounds;
++  };
++
+   std::string name;
+   std::string hierarchicalPath;
+   TextLocation location;
+   ast::ArgumentDirection direction;
+   DriverBitRange bounds;
++  std::vector<Binding> bindings;
+ 
+   Port(std::string name, std::string hierarchicalPath, TextLocation location,
+        ast::ArgumentDirection direction, DriverBitRange bounds)
+@@ -238,7 +250,39 @@ public:
+ 
+ class Assignment : public NetlistNode {
+ public:
++  struct BitIdentity {
++    SymbolReference const *sourceSymbol;
++    DriverBitRange sourceBounds;
++    SymbolReference const *destinationSymbol;
++    DriverBitRange destinationBounds;
++  };
++
++  struct BitDependency {
++    SymbolReference const *sourceSymbol;
++    DriverBitRange sourceBounds;
++    // Fixed-width, MSB-first binary bits for a constant data arm. Exactly one
++    // of sourceSymbol and constantBits is present in serialized evidence.
++    std::string constantBits;
++    SymbolReference const *destinationSymbol;
++    DriverBitRange destinationBounds;
++    SymbolReference const *conditionSymbol;
++    DriverBitRange conditionBounds;
++    bool conditionValue;
++  };
++
+   TextLocation location;
++  // Exact structural driver mapping for one continuous-assignment segment.
++  // Absent for operations, dynamic choices, conversions that change bits,
++  // procedural/stateful writes, or delayed assignments. Original dependency
++  // edges must still support the mapping; this is not a multiple-driver
++  // resolution or temporal-equivalence claim.
++  std::optional<BitIdentity> bitIdentity;
++  // A complete pair of structural data arms under one binary scalar guard.
++  // These are conditional dependencies, never unconditional identity, runtime
++  // activation, X/Z selection behavior, or resolution of multiple drivers.
++  // Consumers must account for every original data, constant and predicate
++  // ingress edge and independently declare the expected guard and its value.
++  std::vector<BitDependency> bitDependencies;
+ 
+   Assignment(TextLocation location)
+       : NetlistNode(NodeKind::Assignment), location(location) {}
+diff --git a/source/BitSlice.hpp b/source/BitSlice.hpp
+index fc50b8c..bdf49b8 100644
+--- a/source/BitSlice.hpp
++++ b/source/BitSlice.hpp
+@@ -49,7 +49,17 @@ struct BitSliceSource {
+   const ast::Expression *opaqueExpr = nullptr; // Opaque
+   NetlistNode *portNode = nullptr;             // PortNode
+   bool padIsSignExtension = false;             // Padding
+-  ConstantValue constantValue;                 // Constant
++  // A structural LSP may still sit below a value-changing conversion.
++  // Dependency edges remain valid, but such a source is not bit identity.
++  bool identityPreserving = false;
++  // Optional single-predicate data-arm qualification. This never restores
++  // unconditional identityPreserving for a dynamic conditional. The opaque
++  // predicate source carries the same path/expression so consumers can require
++  // one complete pair of structural arms and the original control dependency.
++  const ast::ValuePath *conditionPath = nullptr;
++  const ast::Expression *conditionExpression = nullptr;
++  bool conditionValue = false;
++  ConstantValue constantValue; // Constant
+   // Constant: optional source expression for diagnostics/location. Null
+   // for synthetic constants (e.g. zero-extension padding).
+   const ast::Expression *constantExpr = nullptr;
+@@ -64,12 +74,14 @@ struct BitSliceSource {
+   uint64_t srcHi = 0;
+ 
+   static auto makeLsp(const ast::ValuePath &path, uint64_t srcLo,
+-                      uint64_t srcHi) -> BitSliceSource {
++                      uint64_t srcHi, bool identityPreserving = true)
++      -> BitSliceSource {
+     BitSliceSource s;
+     s.kind = Kind::Lsp;
+     s.path = &path;
+     s.srcLo = srcLo;
+     s.srcHi = srcHi;
++    s.identityPreserving = identityPreserving;
+     return s;
+   }
+ 
+diff --git a/source/BitSliceList.cpp b/source/BitSliceList.cpp
+index 39acbf8..2701305 100644
+--- a/source/BitSliceList.cpp
++++ b/source/BitSliceList.cpp
+@@ -15,6 +15,7 @@
+ 
+ #include <algorithm>
+ #include <cassert>
++#include <optional>
+ #include <vector>
+ 
+ using namespace slang;
+@@ -58,15 +59,91 @@ auto findSliceContaining(const BitSliceList &list, uint64_t bit)
+   return nullptr;
+ }
+ 
++struct ScalarCondition {
++  ValuePath const *path;
++  bool inverted;
++};
++
++// A narrow, four-state-safe normalization to one scalar LSP. Neutral logical
++// operands are compiler-evaluated constants, never mode-name assumptions.
++// Multi-signal predicates, value-changing casts, unknown constants and nested
++// dynamic choices retain dependency edges without a guarded data certificate.
++auto scalarCondition(Expression const &expr, EvalContext &evalCtx,
++                     BumpAllocator &alloc, unsigned depth = 0)
++    -> std::optional<ScalarCondition> {
++  if (depth > 16 || !expr.type->isIntegral() || exprWidth(expr) != 1) {
++    return std::nullopt;
++  }
++  switch (expr.kind) {
++  case ExpressionKind::Conversion: {
++    auto const &inner = expr.as<ConversionExpression>().operand();
++    if (!inner.type->isIntegral() || exprWidth(inner) != 1 ||
++        (inner.type->isFourState() && !expr.type->isFourState())) {
++      return std::nullopt;
++    }
++    return scalarCondition(inner, evalCtx, alloc, depth + 1);
++  }
++  case ExpressionKind::UnaryOp: {
++    auto const &unary = expr.as<UnaryExpression>();
++    if (unary.op != UnaryOperator::LogicalNot) {
++      return std::nullopt;
++    }
++    auto result = scalarCondition(unary.operand(), evalCtx, alloc, depth + 1);
++    if (result) {
++      result->inverted = !result->inverted;
++    }
++    return result;
++  }
++  case ExpressionKind::BinaryOp: {
++    auto const &binary = expr.as<BinaryExpression>();
++    if (binary.op != BinaryOperator::LogicalOr &&
++        binary.op != BinaryOperator::LogicalAnd) {
++      return std::nullopt;
++    }
++    auto neutral = [&](Expression const &operand) {
++      auto value = operand.eval(evalCtx);
++      return value.isInteger() && !value.integer().hasUnknown() &&
++             value.isTrue() == (binary.op == BinaryOperator::LogicalAnd);
++    };
++    if (neutral(binary.left())) {
++      return scalarCondition(binary.right(), evalCtx, alloc, depth + 1);
++    }
++    if (neutral(binary.right())) {
++      return scalarCondition(binary.left(), evalCtx, alloc, depth + 1);
++    }
++    return std::nullopt;
++  }
++  case ExpressionKind::NamedValue:
++  case ExpressionKind::HierarchicalValue:
++  case ExpressionKind::ElementSelect:
++  case ExpressionKind::RangeSelect:
++  case ExpressionKind::MemberAccess: {
++    if (expr.eval(evalCtx).isInteger()) {
++      return std::nullopt;
++    }
++    auto *path = alloc.emplace<ValuePath>(expr, evalCtx);
++    if (!path->isFullyStatic() || path->rootSymbol() == nullptr ||
++        path->lsp == nullptr || !path->lsp->type->isIntegral() ||
++        path->lspBounds.first != path->lspBounds.second) {
++      return std::nullopt;
++    }
++    return ScalarCondition{path, false};
++  }
++  default:
++    return std::nullopt;
++  }
++}
++
+ void buildInto(BitSliceList &out, const Expression &expr, EvalContext &evalCtx,
+-               BumpAllocator &alloc, CutRegistry const *cuts) {
++               BumpAllocator &alloc, CutRegistry const *cuts,
++               bool identityPreserving = true) {
+   switch (expr.kind) {
+   case ExpressionKind::NamedValue:
+   case ExpressionKind::HierarchicalValue:
+   case ExpressionKind::ElementSelect:
+   case ExpressionKind::RangeSelect:
+   case ExpressionKind::MemberAccess:
+-    out.pushLsp(expr, evalCtx, alloc, cuts);
++    out.pushLsp(expr, evalCtx, alloc, cuts, identityPreserving);
+     break;
+   case ExpressionKind::Concatenation: {
+     // Per LRM, operands of a packed concatenation are listed MSB-first;
+@@ -76,7 +153,7 @@ void buildInto(BitSliceList &out, const Expression &expr, EvalContext &evalCtx,
+     auto const &concat = expr.as<ConcatenationExpression>();
+     auto const &operands = concat.operands();
+     for (auto it = operands.rbegin(); it != operands.rend(); ++it) {
+-      buildInto(out, **it, evalCtx, alloc, cuts);
++      buildInto(out, **it, evalCtx, alloc, cuts, identityPreserving);
+     }
+     break;
+   }
+@@ -103,7 +180,7 @@ void buildInto(BitSliceList &out, const Expression &expr, EvalContext &evalCtx,
+       break;
+     }
+     for (int64_t i = 0; i < count; ++i) {
+-      buildInto(out, rep.concat(), evalCtx, alloc, cuts);
++      buildInto(out, rep.concat(), evalCtx, alloc, cuts, identityPreserving);
+     }
+     break;
+   }
+@@ -112,6 +189,9 @@ void buildInto(BitSliceList &out, const Expression &expr, EvalContext &evalCtx,
+     auto const &inner = conv.operand();
+     auto outerWidth = exprWidth(expr);
+     auto innerWidth = exprWidth(inner);
++    bool conversionPreservesBits =
++        expr.type->isIntegral() && inner.type->isIntegral() &&
++        !(inner.type->isFourState() && !expr.type->isFourState());
+     // Fold a constant operand straight to a Constant slice. Catches
+     // narrowing conversions of literals (e.g. `b = 1` where b is 1
+     // bit; the parser inserts a 32-bit int -> 1-bit logic narrowing
+@@ -124,12 +204,14 @@ void buildInto(BitSliceList &out, const Expression &expr, EvalContext &evalCtx,
+       }
+     }
+     if (outerWidth == innerWidth) {
+-      buildInto(out, inner, evalCtx, alloc, cuts);
++      buildInto(out, inner, evalCtx, alloc, cuts,
++                identityPreserving && conversionPreservesBits);
+       break;
+     }
+     if (outerWidth > innerWidth) {
+       // Emit operand's slices first (LSB), then padding (MSB).
+-      buildInto(out, inner, evalCtx, alloc, cuts);
++      buildInto(out, inner, evalCtx, alloc, cuts,
++                identityPreserving && conversionPreservesBits);
+       uint64_t lo = out.width();
+       uint64_t padWidth = outerWidth - innerWidth;
+       BitSlice pad{lo, lo + padWidth, {}};
+@@ -173,6 +255,14 @@ void buildInto(BitSliceList &out, const Expression &expr, EvalContext &evalCtx,
+       out.pushOpaque(expr);
+       break;
+     }
++    // Resolve only a compiler-evaluated, known integral predicate. X/Z,
++    // dynamic predicates and patterns retain both dependency arms below.
++    auto predicate = cond.conditions[0].expr->eval(evalCtx);
++    if (predicate.isInteger() && !predicate.integer().hasUnknown()) {
++      buildInto(out, predicate.isTrue() ? left : right, evalCtx, alloc, cuts,
++                identityPreserving);
++      break;
++    }
+     BitSliceList l =
+         BitSliceList::build(left, evalCtx, alloc, /*enabled=*/true, cuts);
+     BitSliceList r =
+@@ -186,13 +276,28 @@ void buildInto(BitSliceList &out, const Expression &expr, EvalContext &evalCtx,
+     // plain `?:` the `conditions` span has exactly one entry whose
+     // `expr` is the predicate.
+     auto condSource = BitSliceSource::makeOpaque(*cond.conditions[0].expr);
++    auto condition = scalarCondition(*cond.conditions[0].expr, evalCtx, alloc);
++    if (condition && identityPreserving) {
++      condSource.conditionPath = condition->path;
++      condSource.conditionExpression = cond.conditions[0].expr;
++    }
+     uint64_t baseOffset = out.width();
+     // Inner-arm slicelists `l` and `r` are built in their own coordinate
+     // frame starting at 0; translate any source carrying srcLo/srcHi into
+     // the parent's frame so consumers' `seg.concatLo - src.srcLo` math
+     // still recovers the correct LSP-internal offset when the conditional
+     // is nested inside an outer concat (baseOffset > 0).
+-    auto translate = [&](BitSliceSource src) {
++    auto translate = [&](BitSliceSource src, bool selectedValue) {
++      bool qualified =
++          condition && identityPreserving && src.conditionPath == nullptr &&
++          ((src.kind == BitSliceSource::Kind::Lsp && src.identityPreserving) ||
++           src.kind == BitSliceSource::Kind::Constant);
++      src.conditionPath = qualified ? condition->path : nullptr;
++      src.conditionExpression = qualified ? &*cond.conditions[0].expr : nullptr;
++      src.conditionValue = qualified && (selectedValue != condition->inverted);
++      // A dynamic conditional is not a transparent assignment, even if
++      // future segment simplification happens to leave a single source.
++      src.identityPreserving = false;
+       if (src.kind == BitSliceSource::Kind::Lsp ||
+           src.kind == BitSliceSource::Kind::PortNode ||
+           src.kind == BitSliceSource::Kind::Constant) {
+@@ -207,12 +312,12 @@ void buildInto(BitSliceList &out, const Expression &expr, EvalContext &evalCtx,
+       uint64_t mid = unifiedCuts[i];
+       if (auto const *ls = findSliceContaining(l, mid)) {
+         for (auto const &src : ls->sources) {
+-          unified.sources.emplace_back(translate(src));
++          unified.sources.emplace_back(translate(src, true));
+         }
+       }
+       if (auto const *rs = findSliceContaining(r, mid)) {
+         for (auto const &src : rs->sources) {
+-          unified.sources.emplace_back(translate(src));
++          unified.sources.emplace_back(translate(src, false));
+         }
+       }
+       unified.sources.emplace_back(condSource);
+@@ -256,7 +361,8 @@ void BitSliceList::pushOpaque(const Expression &expr) {
+ }
+ 
+ void BitSliceList::pushLsp(const Expression &expr, EvalContext &evalCtx,
+-                           BumpAllocator &alloc, CutRegistry const *cuts) {
++                           BumpAllocator &alloc, CutRegistry const *cuts,
++                           bool identityPreserving) {
+   auto w = exprWidth(expr);
+   if (w == 0) {
+     return;
+@@ -283,7 +389,7 @@ void BitSliceList::pushLsp(const Expression &expr, EvalContext &evalCtx,
+         uint64_t outHi = lo + (segHi - lspLo);
+         BitSlice slice{outLo, outHi, {}};
+         slice.sources.emplace_back(
+-            BitSliceSource::makeLsp(*path, srcLo, srcHi));
++            BitSliceSource::makeLsp(*path, srcLo, srcHi, identityPreserving));
+         slices.emplace_back(std::move(slice));
+       };
+       for (auto it = first; it != last; ++it) {
+@@ -296,7 +402,8 @@ void BitSliceList::pushLsp(const Expression &expr, EvalContext &evalCtx,
+   }
+ 
+   BitSlice slice{lo, lo + w, {}};
+-  slice.sources.emplace_back(BitSliceSource::makeLsp(*path, lo, lo + w));
++  slice.sources.emplace_back(
++      BitSliceSource::makeLsp(*path, lo, lo + w, identityPreserving));
+   slices.emplace_back(std::move(slice));
+ }
+ 
+diff --git a/source/BitSliceList.hpp b/source/BitSliceList.hpp
+index ad86cf2..5453c29 100644
+--- a/source/BitSliceList.hpp
++++ b/source/BitSliceList.hpp
+@@ -54,7 +54,8 @@ public:
+   // Helpers used by build() — see BitSliceList.cpp.
+   void pushOpaque(const ast::Expression &expr);
+   void pushLsp(const ast::Expression &expr, ast::EvalContext &evalCtx,
+-               BumpAllocator &alloc, CutRegistry const *cuts = nullptr);
++               BumpAllocator &alloc, CutRegistry const *cuts = nullptr,
++               bool identityPreserving = true);
+   void pushPaddingSlice(BitSlice slice);
+   void pushConstant(ConstantValue value, const ast::Expression &expr);
+ 
+diff --git a/source/DataFlowAnalysis.cpp b/source/DataFlowAnalysis.cpp
+index f395f23..4c80176 100644
+--- a/source/DataFlowAnalysis.cpp
++++ b/source/DataFlowAnalysis.cpp
+@@ -6,9 +6,12 @@
+ 
+ #include "slang/ast/Expression.h"
+ #include "slang/ast/ValuePath.h"
++#include "slang/ast/symbols/MemberSymbols.h"
+ #include "slang/ast/symbols/ValueSymbol.h"
+ #include "slang/ast/symbols/VariableSymbols.h"
+ 
++#include <limits>
++
+ namespace slang::netlist {
+ 
+ namespace {
+@@ -20,6 +23,137 @@ auto hasPattern(TConditions const &conditions) -> bool {
+                      [](auto const &cond) { return cond.pattern != nullptr; });
+ }
+ 
++auto isUndelayedContinuous(ast::Symbol const &symbol) -> bool {
++  if (symbol.kind == ast::SymbolKind::ContinuousAssign) {
++    return symbol.as<ast::ContinuousAssignSymbol>().getDelay() == nullptr;
++  }
++  if (symbol.kind == ast::SymbolKind::Net) {
++    return symbol.as<ast::NetSymbol>().getDelay() == nullptr;
++  }
++  return false;
++}
++
++auto identityBounds(BitSliceSource const &src, Segment const &seg,
++                    bool allowGuarded = false)
++    -> std::optional<DriverBitRange> {
++  if (src.kind != BitSliceSource::Kind::Lsp ||
++      !(src.identityPreserving ||
++        (allowGuarded && src.conditionPath != nullptr)) ||
++      src.path == nullptr || !src.path->isFullyStatic() ||
++      src.path->rootSymbol() == nullptr || src.path->lsp == nullptr ||
++      !src.path->lsp->type->isIntegral() || seg.concatLo < src.srcLo ||
++      seg.concatHi > src.srcHi || seg.width() == 0) {
++    return std::nullopt;
++  }
++  auto const &path = *src.path;
++  auto const &root = *path.rootSymbol();
++  if (root.kind == ast::SymbolKind::Net &&
++      root.as<ast::NetSymbol>().getDelay() != nullptr) {
++    return std::nullopt;
++  }
++  if (path.lspBounds.second < path.lspBounds.first ||
++      path.lspBounds.second - path.lspBounds.first + 1 !=
++          src.srcHi - src.srcLo) {
++    return std::nullopt;
++  }
++  auto low = path.lspBounds.first + seg.concatLo - src.srcLo;
++  auto high = low + seg.width() - 1;
++  if (high > path.lspBounds.second ||
++      high > std::numeric_limits<int32_t>::max()) {
++    return std::nullopt;
++  }
++  return DriverBitRange{static_cast<int32_t>(low), static_cast<int32_t>(high)};
++}
++
++auto conditionalDependencies(Segment const &seg, NetlistBuilder &builder)
++    -> std::vector<Assignment::BitDependency> {
++  // Both data arms and the original opaque predicate must be present. No
++  // partial annotation may silently discard an operation, padding, another
++  // dynamic predicate, or an unknown constant from a contributing arm.
++  if (seg.lhsSources.size() != 1 || seg.rhsSources.size() != 3 ||
++      seg.width() == 0 || seg.width() > 65536) {
++    return {};
++  }
++  auto destination = identityBounds(seg.lhsSources[0], seg);
++  if (!destination) {
++    return {};
++  }
++  BitSliceSource const *control = nullptr;
++  for (auto const &src : seg.rhsSources) {
++    if (src.kind == BitSliceSource::Kind::Opaque) {
++      if (control != nullptr || src.conditionPath == nullptr ||
++          src.conditionExpression != src.opaqueExpr) {
++        return {};
++      }
++      control = &src;
++    }
++  }
++  if (control == nullptr || control->conditionPath->rootSymbol() == nullptr ||
++      control->conditionPath->lspBounds.first !=
++          control->conditionPath->lspBounds.second ||
++      control->conditionPath->lspBounds.second >
++          std::numeric_limits<int32_t>::max()) {
++    return {};
++  }
++  auto const &conditionRoot = *control->conditionPath->rootSymbol();
++  if (conditionRoot.kind == ast::SymbolKind::Net &&
++      conditionRoot.as<ast::NetSymbol>().getDelay() != nullptr) {
++    return {};
++  }
++  auto conditionBit =
++      static_cast<int32_t>(control->conditionPath->lspBounds.first);
++  std::vector<Assignment::BitDependency> result;
++  bool hasDataSource = false;
++  for (auto const &src : seg.rhsSources) {
++    if (&src == control) {
++      continue;
++    }
++    if (src.conditionPath != control->conditionPath ||
++        src.conditionExpression != control->conditionExpression) {
++      return {};
++    }
++    Assignment::BitDependency mapping{
++        nullptr,
++        DriverBitRange{0, 0},
++        {},
++        builder.toSymbolRef(*seg.lhsSources[0].path->rootSymbol()),
++        *destination,
++        builder.toSymbolRef(conditionRoot),
++        DriverBitRange{conditionBit, conditionBit},
++        src.conditionValue};
++    if (src.kind == BitSliceSource::Kind::Lsp) {
++      auto source = identityBounds(src, seg, /*allowGuarded=*/true);
++      if (!source) {
++        return {};
++      }
++      mapping.sourceSymbol = builder.toSymbolRef(*src.path->rootSymbol());
++      mapping.sourceBounds = *source;
++      hasDataSource = true;
++    } else if (src.kind == BitSliceSource::Kind::Constant) {
++      if (!src.constantValue.isInteger() ||
++          src.constantValue.integer().hasUnknown() ||
++          seg.concatLo < src.srcLo || seg.concatHi > src.srcHi ||
++          src.constantValue.integer().getBitWidth() != src.srcHi - src.srcLo) {
++        return {};
++      }
++      auto const &value = src.constantValue.integer();
++      auto offset = seg.concatLo - src.srcLo;
++      for (auto i = seg.width(); i > 0; --i) {
++        mapping.constantBits +=
++            value[static_cast<int32_t>(offset + i - 1)].value ? '1' : '0';
++      }
++    } else {
++      return {};
++    }
++    result.push_back(std::move(mapping));
++  }
++  if (!hasDataSource || result.size() != 2 ||
++      result[0].conditionValue == result[1].conditionValue) {
++    return {};
++  }
++  return result;
++}
++
+ } // namespace
+ 
+ void DataFlowAnalysis::addNonBlockingLvalue(ast::ValueSymbol const &symbol,
+@@ -315,6 +449,24 @@ void DataFlowAnalysis::handle(ast::AssignmentExpression const &expr) {
+     auto &segNode = builder.nodeFactory.createAssignment(expr);
+     updateNode(&segNode, false);
+ 
++    if (getState().reachable && savedCondition == nullptr && !prohibitLValue &&
++        !expr.isLValueArg() && !expr.isCompound() && expr.isBlocking() &&
++        expr.timingControl == nullptr && isUndelayedContinuous(blockSymbol)) {
++      if (seg.lhsSources.size() == 1 && seg.rhsSources.size() == 1) {
++        auto const &lhs = seg.lhsSources[0];
++        auto const &rhs = seg.rhsSources[0];
++        auto destinationBounds = identityBounds(lhs, seg);
++        auto sourceBounds = identityBounds(rhs, seg);
++        if (destinationBounds && sourceBounds) {
++          segNode.as<Assignment>().bitIdentity = Assignment::BitIdentity{
++              builder.toSymbolRef(*rhs.path->rootSymbol()), *sourceBounds,
++              builder.toSymbolRef(*lhs.path->rootSymbol()), *destinationBounds};
++        }
++      }
++      segNode.as<Assignment>().bitDependencies =
++          conditionalDependencies(seg, builder);
++    }
++
+     // Drive LHS: every LSP source emits an lvalue note with the mapped
+     // sub-range on its root symbol.
+     if (!prohibitLValue) {
+diff --git a/source/DataFlowAnalysis.hpp b/source/DataFlowAnalysis.hpp
+index 1ed2e2a..782d47e 100644
+--- a/source/DataFlowAnalysis.hpp
++++ b/source/DataFlowAnalysis.hpp
+@@ -81,6 +81,7 @@ struct DataFlowAnalysis
+   // port node that is created by the DFA caller to reference port connection
+   // lvalues against.
+   NetlistNode *externalNode;
++  ast::Symbol const &blockSymbol;
+ 
+   // Pending L-values from non-blocking assignments that need to be processed at
+   // the end of the procedural block.
+@@ -98,7 +99,7 @@ struct DataFlowAnalysis
+                    ast::Symbol const &symbol, NetlistBuilder &builder,
+                    NetlistNode *externalNode = nullptr)
+       : AbstractFlowAnalysis(symbol, {}), analysisManager(analysisManager),
+-        builder(builder), externalNode(externalNode) {}
++        builder(builder), externalNode(externalNode), blockSymbol(symbol) {}
+ 
+   auto getState() -> AnalysisState & { return ParentAnalysis::getState(); }
+   auto getState() const -> AnalysisState const & {
+diff --git a/source/NetlistBuilder.cpp b/source/NetlistBuilder.cpp
+index c1ea2e1..727a1c6 100644
+--- a/source/NetlistBuilder.cpp
++++ b/source/NetlistBuilder.cpp
+@@ -97,13 +97,16 @@ void NetlistBuilder::addDependency(NetlistNode &source, NetlistNode &target,
+ 
+   // Retrieve the bounds of the driving node, if any.
+   auto nodeBounds = source.getBounds();
++  auto nodePath = source.getHierarchicalPath();
+ 
+   // By default, use the specified bounds for the edge.
+   auto edgeBounds = bounds;
+ 
+-  // If the source node has specific bounds, intersect them with the specified
+-  // bounds to determine the actual driven range.
+-  if (nodeBounds.has_value() && bounds.overlaps(ConstantRange(*nodeBounds))) {
++  // Only intersect ranges expressed in the same symbol's coordinates.
++  // A child output port can drive a parent slice at a different offset.
++  if (nodeBounds && nodePath && symbol != nullptr &&
++      *nodePath == symbol->hierarchicalPath &&
++      bounds.overlaps(ConstantRange(*nodeBounds))) {
+     auto newRange = bounds.intersect(ConstantRange(*nodeBounds));
+     edgeBounds = {newRange.lower(), newRange.upper()};
+   }
+diff --git a/source/NetlistSerializer.cpp b/source/NetlistSerializer.cpp
+index be1aefd..184ea1f 100644
+--- a/source/NetlistSerializer.cpp
++++ b/source/NetlistSerializer.cpp
+@@ -4,6 +4,8 @@
+ 
+ #include <nlohmann/json.hpp>
+ 
++#include <algorithm>
++#include <limits>
+ #include <stdexcept>
+ #include <unordered_map>
+ 
+@@ -193,6 +195,18 @@ auto NetlistSerializer::serialize(NetlistGraph const &graph) -> std::string {
+       nodeJson["bounds"] = {port.bounds.lower(), port.bounds.upper()};
+       nodeJson["direction"] = directionToString(port.direction);
+       nodeJson["location"] = locationToJson(port.location);
++      if (!port.bindings.empty()) {
++        auto bindings = json::array();
++        for (auto const &binding : port.bindings) {
++          bindings.push_back(
++              {{"symbol", symbolToJson(*binding.symbol)},
++               {"portBounds",
++                {binding.portBounds.lower(), binding.portBounds.upper()}},
++               {"symbolBounds",
++                {binding.symbolBounds.lower(), binding.symbolBounds.upper()}}});
++        }
++        nodeJson["bindings"] = std::move(bindings);
++      }
+       break;
+     }
+     case NodeKind::Variable: {
+@@ -214,6 +228,41 @@ auto NetlistSerializer::serialize(NetlistGraph const &graph) -> std::string {
+     case NodeKind::Assignment: {
+       auto const &assign = node.as<Assignment>();
+       nodeJson["location"] = locationToJson(assign.location);
++      if (assign.bitIdentity) {
++        auto const &mapping = *assign.bitIdentity;
++        nodeJson["bitIdentity"] = {
++            {"sourceSymbol", symbolToJson(*mapping.sourceSymbol)},
++            {"sourceBounds",
++             {mapping.sourceBounds.lower(), mapping.sourceBounds.upper()}},
++            {"destinationSymbol", symbolToJson(*mapping.destinationSymbol)},
++            {"destinationBounds",
++             {mapping.destinationBounds.lower(),
++              mapping.destinationBounds.upper()}}};
++      }
++      if (!assign.bitDependencies.empty()) {
++        nodeJson["bitDependencies"] = json::array();
++        for (auto const &mapping : assign.bitDependencies) {
++          json dependency = {
++              {"destinationSymbol", symbolToJson(*mapping.destinationSymbol)},
++              {"destinationBounds",
++               {mapping.destinationBounds.lower(),
++                mapping.destinationBounds.upper()}},
++              {"condition",
++               {{"symbol", symbolToJson(*mapping.conditionSymbol)},
++                {"bounds",
++                 {mapping.conditionBounds.lower(),
++                  mapping.conditionBounds.upper()}},
++                {"value", static_cast<int>(mapping.conditionValue)}}}};
++          if (mapping.sourceSymbol != nullptr) {
++            dependency["sourceSymbol"] = symbolToJson(*mapping.sourceSymbol);
++            dependency["sourceBounds"] = {mapping.sourceBounds.lower(),
++                                          mapping.sourceBounds.upper()};
++          } else {
++            dependency["constantBits"] = mapping.constantBits;
++          }
++          nodeJson["bitDependencies"].push_back(std::move(dependency));
++        }
++      }
+       break;
+     }
+     case NodeKind::Conditional: {
+@@ -316,6 +365,19 @@ void NetlistSerializer::deserialize(std::string_view jsonStr,
+           directionFromString(nodeJson.at("direction").get<std::string>()),
+           DriverBitRange{boundsArr[0].get<int32_t>(),
+                          boundsArr[1].get<int32_t>()});
++      if (nodeJson.contains("bindings")) {
++        for (auto const &binding : nodeJson.at("bindings")) {
++          auto const &portBounds = binding.at("portBounds");
++          auto const &symbolBounds = binding.at("symbolBounds");
++          auto symbol = symbolFromJson(binding.at("symbol"));
++          portNode->bindings.push_back(
++              {graph.symbolTable.intern(symbol),
++               DriverBitRange{portBounds[0].get<int32_t>(),
++                              portBounds[1].get<int32_t>()},
++               DriverBitRange{symbolBounds[0].get<int32_t>(),
++                              symbolBounds[1].get<int32_t>()}});
++        }
++      }
+       node = std::move(portNode);
+       break;
+     }
+@@ -342,8 +404,110 @@ void NetlistSerializer::deserialize(std::string_view jsonStr,
+       break;
+     }
+     case NodeKind::Assignment: {
+-      node = std::make_unique<Assignment>(
++      auto assign = std::make_unique<Assignment>(
+           locationFromJson(nodeJson.at("location")));
++      if (nodeJson.contains("bitIdentity")) {
++        auto const &mapping = nodeJson.at("bitIdentity");
++        auto const &source = mapping.at("sourceBounds");
++        auto const &destination = mapping.at("destinationBounds");
++        if (source.size() != 2 || destination.size() != 2 ||
++            source[0].get<int64_t>() < 0 || destination[0].get<int64_t>() < 0 ||
++            source[1].get<int64_t>() < source[0].get<int64_t>() ||
++            destination[1].get<int64_t>() < destination[0].get<int64_t>() ||
++            source[1].get<int64_t>() - source[0].get<int64_t>() !=
++                destination[1].get<int64_t>() - destination[0].get<int64_t>()) {
++          throw std::runtime_error("invalid assignment bit identity bounds");
++        }
++        assign->bitIdentity = Assignment::BitIdentity{
++            graph.symbolTable.intern(
++                symbolFromJson(mapping.at("sourceSymbol"))),
++            DriverBitRange{source[0].get<int32_t>(), source[1].get<int32_t>()},
++            graph.symbolTable.intern(
++                symbolFromJson(mapping.at("destinationSymbol"))),
++            DriverBitRange{destination[0].get<int32_t>(),
++                           destination[1].get<int32_t>()}};
++      }
++      if (nodeJson.contains("bitDependencies")) {
++        auto const &dependencies = nodeJson.at("bitDependencies");
++        if (assign->bitIdentity || !dependencies.is_array() ||
++            dependencies.size() != 2) {
++          throw std::runtime_error("invalid guarded assignment arm coverage");
++        }
++        auto bounds = [](json const &value) {
++          if (!value.is_array() || value.size() != 2 ||
++              !value[0].is_number_integer() || !value[1].is_number_integer() ||
++              value[0].get<int64_t>() < 0 ||
++              value[1].get<int64_t>() < value[0].get<int64_t>() ||
++              value[1].get<int64_t>() > std::numeric_limits<int32_t>::max()) {
++            throw std::runtime_error("invalid guarded assignment bounds");
++          }
++          return DriverBitRange{value[0].get<int32_t>(),
++                                value[1].get<int32_t>()};
++        };
++        for (auto const &dependency : dependencies) {
++          auto destination = bounds(dependency.at("destinationBounds"));
++          auto const &condition = dependency.at("condition");
++          auto guard = bounds(condition.at("bounds"));
++          if (guard.lower() != guard.upper() ||
++              !condition.at("value").is_number_integer() ||
++              (condition.at("value") != 0 && condition.at("value") != 1) ||
++              dependency.contains("sourceSymbol") ==
++                  dependency.contains("constantBits")) {
++            throw std::runtime_error(
++                "invalid guarded assignment source or predicate");
++          }
++          Assignment::BitDependency mapping{
++              nullptr,
++              DriverBitRange{0, 0},
++              {},
++              graph.symbolTable.intern(
++                  symbolFromJson(dependency.at("destinationSymbol"))),
++              destination,
++              graph.symbolTable.intern(symbolFromJson(condition.at("symbol"))),
++              guard,
++              condition.at("value") == 1};
++          auto width = static_cast<uint64_t>(destination.upper()) -
++                       destination.lower() + 1;
++          if (width > 65536) {
++            throw std::runtime_error("oversized guarded assignment segment");
++          }
++          if (dependency.contains("sourceSymbol")) {
++            mapping.sourceSymbol = graph.symbolTable.intern(
++                symbolFromJson(dependency.at("sourceSymbol")));
++            mapping.sourceBounds = bounds(dependency.at("sourceBounds"));
++            if (mapping.sourceBounds.upper() - mapping.sourceBounds.lower() !=
++                destination.upper() - destination.lower()) {
++              throw std::runtime_error("unequal guarded assignment widths");
++            }
++          } else {
++            mapping.constantBits =
++                dependency.at("constantBits").get<std::string>();
++            if (dependency.contains("sourceBounds") ||
++                mapping.constantBits.size() != width ||
++                !std::all_of(
++                    mapping.constantBits.begin(), mapping.constantBits.end(),
++                    [](char bit) { return bit == '0' || bit == '1'; })) {
++              throw std::runtime_error(
++                  "invalid guarded assignment constant bits");
++            }
++          }
++          assign->bitDependencies.push_back(std::move(mapping));
++        }
++        auto const &a = assign->bitDependencies[0];
++        auto const &b = assign->bitDependencies[1];
++        if (a.conditionValue == b.conditionValue ||
++            a.conditionSymbol->hierarchicalPath !=
++                b.conditionSymbol->hierarchicalPath ||
++            a.conditionBounds.lower() != b.conditionBounds.lower() ||
++            a.destinationSymbol->hierarchicalPath !=
++                b.destinationSymbol->hierarchicalPath ||
++            a.destinationBounds.lower() != b.destinationBounds.lower() ||
++            a.destinationBounds.upper() != b.destinationBounds.upper() ||
++            (a.sourceSymbol == nullptr && b.sourceSymbol == nullptr)) {
++          throw std::runtime_error("incomplete guarded assignment arm pair");
++        }
++      }
++      node = std::move(assign);
+       break;
+     }
+     case NodeKind::Conditional: {
+diff --git a/source/PortConnectionHandler.cpp b/source/PortConnectionHandler.cpp
+index 6bd9b0e..1202d92 100644
+--- a/source/PortConnectionHandler.cpp
++++ b/source/PortConnectionHandler.cpp
+@@ -249,7 +249,11 @@ void PortConnectionHandler::handlePortConnection(
+   }
+ 
+   for (auto const &seg : alignSegments(portList, actualList)) {
+-    drivePortSegment(seg, isOutput, evalCtx);
++    // Output connection processing unwraps the assignment and therefore
++    // its implicit conversion. Do not certify a four-to-two-state cast.
++    bool identityPreserving = !(isOutput && port.getType().isFourState() &&
++                                !expr->type->isFourState());
++    drivePortSegment(seg, isOutput, identityPreserving, evalCtx);
+   }
+ }
+ 
+@@ -358,6 +362,7 @@ auto PortConnectionHandler::buildPortSliceList(ast::PortSymbol const &symbol)
+ }
+ 
+ void PortConnectionHandler::drivePortSegment(Segment const &seg, bool isOutput,
++                                             bool identityPreserving,
+                                              ast::EvalContext &evalCtx) {
+   // The formal side may have zero, one, or multiple PortNode sources per
+   // segment: an unused port-bit range has none, a plain unidirectional port
+@@ -395,6 +400,20 @@ void PortConnectionHandler::drivePortSegment(Segment const &seg, bool isOutput,
+           static_cast<int32_t>(path.lspBounds.first + offset + segWidth - 1);
+       DriverBitRange mapped{lo, hi};
+       for (auto *portNode : portNodes) {
++        auto &port = portNode->as<Port>();
++        if (identityPreserving && seg.rhsSources.size() == 1 &&
++            src.identityPreserving && path.isFullyStatic() &&
++            seg.concatLo >= src.srcLo && seg.concatHi <= src.srcHi &&
++            path.lspBounds.second >= path.lspBounds.first &&
++            static_cast<uint64_t>(path.lspBounds.second - path.lspBounds.first +
++                                  1) == src.srcHi - src.srcLo &&
++            (port.isInput() || port.isOutput())) {
++          port.bindings.push_back(
++              {builder.toSymbolRef(*root),
++               DriverBitRange{static_cast<int32_t>(seg.concatLo),
++                              static_cast<int32_t>(seg.concatHi - 1)},
++               mapped});
++        }
+         if (isOutput) {
+           builder.mergeDrivers(*root, mapped, {DriverInfo(portNode, path.lsp)});
+           builder.hookupOutputPort(*root, mapped,
+diff --git a/source/PortConnectionHandler.hpp b/source/PortConnectionHandler.hpp
+index 04a5b1d..dd04b5c 100644
+--- a/source/PortConnectionHandler.hpp
++++ b/source/PortConnectionHandler.hpp
+@@ -64,7 +64,7 @@ private:
+   /// exactly one port node (by construction of the formal slicelist),
+   /// so the segment's bits feed into or out of that single port node.
+   void drivePortSegment(Segment const &seg, bool isOutput,
+-                        ast::EvalContext &evalCtx);
++                        bool identityPreserving, ast::EvalContext &evalCtx);
+ 
+   NetlistBuilder &builder;
+ 
+diff --git a/tests/unit/ConditionalTests.cpp b/tests/unit/ConditionalTests.cpp
+index 47d85f7..a5ff85a 100644
+--- a/tests/unit/ConditionalTests.cpp
++++ b/tests/unit/ConditionalTests.cpp
+@@ -1,5 +1,8 @@
+ #include "Test.hpp"
+ 
++#include "netlist/NetlistSerializer.hpp"
++#include <nlohmann/json.hpp>
++
+ TEST_CASE("If statement with else branch assigning constants",
+           "[Conditionals]") {
+   auto const &tree = (R"(
+@@ -523,3 +526,300 @@ endmodule
+   CHECK(test.pathExists("m.a", "m.z"));
+   CHECK(test.pathExists("m.b", "m.z"));
+ }
++
++TEST_CASE("Known ternary assignments retain exact bit identity",
++          "[AssignmentIdentity]") {
++  const NetlistTest test(R"(
++module m #(parameter bit Pick = 0)(input logic [7:0] a, b,
++    output wire [7:0] low, high, mixed, initialized);
++  assign low = Pick ? a : b;
++  assign high = !Pick ? a : b;
++  assign mixed = {1'b0, (Pick ? a[3:0] : b[5:2]), 3'b0};
++  wire [7:0] alias_wire = a;
++  assign initialized = alias_wire;
++endmodule
++)");
++  CHECK_FALSE(test.pathExists("m.a", "m.low"));
++  CHECK(test.pathExists("m.b", "m.low"));
++  CHECK(test.pathExists("m.a", "m.high"));
++  CHECK_FALSE(test.pathExists("m.b", "m.high"));
++
++  auto serialized =
++      nlohmann::json::parse(NetlistSerializer::serialize(test.graph));
++  auto identities = nlohmann::json::object();
++  for (auto const &node : serialized.at("nodes")) {
++    if (node.contains("bitIdentity")) {
++      REQUIRE(node.at("kind") == "Assignment");
++      auto const &mapping = node.at("bitIdentity");
++      identities
++          [mapping.at("destinationSymbol").at("path").get<std::string>()] =
++              mapping;
++      // The certificate supplements actual enabled dependency edges.
++      bool input = false, output = false;
++      for (auto const &edge : serialized.at("edges")) {
++        if (edge.at("disabled") != false)
++          continue;
++        input |= edge.at("target") == node.at("id");
++        output |= edge.at("source") == node.at("id");
++      }
++      CHECK(input);
++      CHECK(output);
++    }
++  }
++  REQUIRE(identities.contains("m.low"));
++  REQUIRE(identities.contains("m.high"));
++  REQUIRE(identities.contains("m.mixed"));
++  REQUIRE(identities.contains("m.alias_wire"));
++  CHECK(identities["m.low"]["sourceSymbol"]["path"] == "m.b");
++  CHECK(identities["m.low"]["sourceBounds"] == nlohmann::json::array({0, 7}));
++  CHECK(identities["m.high"]["sourceSymbol"]["path"] == "m.a");
++  CHECK(identities["m.mixed"]["sourceSymbol"]["path"] == "m.b");
++  CHECK(identities["m.mixed"]["sourceBounds"] == nlohmann::json::array({2, 5}));
++  CHECK(identities["m.mixed"]["destinationBounds"] ==
++        nlohmann::json::array({3, 6}));
++  CHECK(identities["m.alias_wire"]["sourceSymbol"]["path"] == "m.a");
++
++  NetlistGraph loaded;
++  NetlistSerializer::deserialize(serialized.dump(), loaded);
++  auto roundtrip = nlohmann::json::parse(NetlistSerializer::serialize(loaded));
++  auto restored = nlohmann::json::object();
++  for (auto const &node : roundtrip.at("nodes")) {
++    if (node.contains("bitIdentity")) {
++      auto const &mapping = node.at("bitIdentity");
++      restored[mapping.at("destinationSymbol").at("path").get<std::string>()] =
++          mapping;
++    }
++  }
++  CHECK(restored == identities);
++}
++
++TEST_CASE("Dynamic or value-changing assignments never certify identity",
++          "[AssignmentIdentity]") {
++  const NetlistTest test(R"(
++module m(input logic [7:0] a, b, input logic select, clk,
++    input logic [2:0] index,
++    output wire [7:0] dynamic_value, unknown_value, inverted, arithmetic,
++    output wire dynamic_bit, cast_bit, output logic state, procedural);
++  assign dynamic_value = select ? a : b;
++  assign unknown_value = 1'bx ? a : b;
++  assign inverted = ~a;
++  assign arithmetic = a + b;
++  assign dynamic_bit = a[index];
++  assign cast_bit = bit'(a[0]);
++  always_ff @(posedge clk) state <= a[0];
++  always_comb procedural = a[0];
++endmodule
++)");
++  CHECK(test.pathExists("m.a", "m.dynamic_value"));
++  CHECK(test.pathExists("m.b", "m.dynamic_value"));
++  CHECK(test.pathExists("m.select", "m.dynamic_value"));
++  CHECK(test.pathExists("m.a", "m.unknown_value"));
++  CHECK(test.pathExists("m.b", "m.unknown_value"));
++  for (auto const &node : test.graph) {
++    if (node->kind == NodeKind::Assignment) {
++      CHECK_FALSE(node->as<Assignment>().bitIdentity.has_value());
++    }
++  }
++}
++
++TEST_CASE("Delayed continuous assignment retains dependency without identity",
++          "[AssignmentIdentity]") {
++  const NetlistTest test(R"(
++module m(input wire a, output wire b, c);
++  assign #1 b = a;
++  wire #2 d = a;
++  wire #3 e;
++  assign e = a;
++  assign c = d;
++endmodule
++)");
++  CHECK(test.pathExists("m.a", "m.b"));
++  auto serialized =
++      nlohmann::json::parse(NetlistSerializer::serialize(test.graph));
++  for (auto const &node : serialized.at("nodes")) {
++    CHECK_FALSE(node.contains("bitIdentity"));
++  }
++}
++
++TEST_CASE("Nonintegral continuous assignments do not certify bit identity",
++          "[AssignmentIdentity]") {
++  const NetlistTest test(R"(
++module m(input var real a, output var real b);
++  assign b = a;
++endmodule
++)");
++  CHECK_FALSE(test.graph.filterNodes(NodeKind::Assignment).empty());
++  for (auto const &node : test.graph) {
++    if (node->kind == NodeKind::Assignment) {
++      CHECK_FALSE(node->as<Assignment>().bitIdentity.has_value());
++    }
++  }
++}
++
++TEST_CASE("Guarded structural assignments retain exact arms and predicate",
++          "[AssignmentDependencies]") {
++  const NetlistTest test(R"(
++module m #(parameter bit Pick = 0)(input logic p, input logic [7:0] a, b,
++    output wire [7:0] plain, gated, combined, anded, inverted, wrapped,
++    sliced, constant_slice);
++  assign plain = p ? a : b;
++  assign gated = p ? 8'b10100101 : b;
++  assign combined = (Pick || p) ? '0 : b;
++  assign anded = (1'b1 && p) ? a : b;
++  assign inverted = !p ? a : b;
++  assign wrapped = Pick ? a : (p ? b : a);
++  assign sliced = {1'b0, (p ? a[3:0] : b[5:2]), 3'b0};
++  assign constant_slice = {1'b0, (p ? 4'b1010 : b[5:2]), 3'b0};
++endmodule
++)");
++  auto serialized =
++      nlohmann::json::parse(NetlistSerializer::serialize(test.graph));
++  auto records = nlohmann::json::object();
++  for (auto const &node : serialized.at("nodes")) {
++    if (!node.contains("bitDependencies")) {
++      continue;
++    }
++    CHECK(node.at("kind") == "Assignment");
++    CHECK_FALSE(node.contains("bitIdentity"));
++    auto const &arms = node.at("bitDependencies");
++    REQUIRE(arms.size() == 2);
++    CHECK(arms[0]["condition"]["value"] != arms[1]["condition"]["value"]);
++    auto destination = arms[0]["destinationSymbol"]["path"].get<std::string>();
++    REQUIRE_FALSE(records.contains(destination));
++    records[destination] = arms;
++    for (auto const &arm : arms) {
++      CHECK(arm["condition"]["symbol"]["path"] == "m.p");
++      CHECK(arm["condition"]["bounds"] == nlohmann::json::array({0, 0}));
++      CHECK(arm["destinationSymbol"]["path"] == destination);
++    }
++    bool predicate = false, output = false;
++    for (auto const &edge : serialized.at("edges")) {
++      if (edge.at("disabled") != false) {
++        continue;
++      }
++      predicate |= edge.at("target") == node.at("id") &&
++                   edge.at("symbol").value("path", "") == "m.p" &&
++                   edge.at("bounds") == nlohmann::json::array({0, 0});
++      output |= edge.at("source") == node.at("id") &&
++                edge.at("symbol").value("path", "") == destination;
++    }
++    CHECK(predicate);
++    CHECK(output);
++  }
++  REQUIRE(records.size() == 8);
++  CHECK(records["m.plain"][0]["sourceSymbol"]["path"] == "m.a");
++  CHECK(records["m.plain"][0]["condition"]["value"] == 1);
++  CHECK(records["m.plain"][1]["sourceSymbol"]["path"] == "m.b");
++  CHECK(records["m.plain"][1]["condition"]["value"] == 0);
++  CHECK(records["m.gated"][0]["constantBits"] == "10100101");
++  CHECK(records["m.combined"][0]["constantBits"] == "00000000");
++  CHECK(records["m.combined"][1]["sourceSymbol"]["path"] == "m.b");
++  CHECK(records["m.combined"][1]["condition"]["value"] == 0);
++  CHECK(records["m.anded"][0]["condition"]["value"] == 1);
++  CHECK(records["m.inverted"][0]["sourceSymbol"]["path"] == "m.a");
++  CHECK(records["m.inverted"][0]["condition"]["value"] == 0);
++  CHECK(records["m.wrapped"][0]["sourceSymbol"]["path"] == "m.b");
++  CHECK(records["m.wrapped"][0]["condition"]["value"] == 1);
++  CHECK(records["m.sliced"][0]["sourceBounds"] ==
++        nlohmann::json::array({0, 3}));
++  CHECK(records["m.sliced"][1]["sourceBounds"] ==
++        nlohmann::json::array({2, 5}));
++  CHECK(records["m.sliced"][1]["destinationBounds"] ==
++        nlohmann::json::array({3, 6}));
++  CHECK(records["m.constant_slice"][0]["constantBits"] == "1010");
++  CHECK(records["m.constant_slice"][0]["destinationBounds"] ==
++        nlohmann::json::array({3, 6}));
++
++  NetlistGraph loaded;
++  NetlistSerializer::deserialize(serialized.dump(), loaded);
++  auto roundtrip = nlohmann::json::parse(NetlistSerializer::serialize(loaded));
++  auto restored = nlohmann::json::object();
++  for (auto const &node : roundtrip.at("nodes")) {
++    if (node.contains("bitDependencies")) {
++      auto const &arms = node.at("bitDependencies");
++      restored[arms[0]["destinationSymbol"]["path"].get<std::string>()] = arms;
++    }
++  }
++  CHECK(restored == records);
++  for (auto &node : serialized.at("nodes")) {
++    if (node.contains("bitDependencies")) {
++      auto &arms = node.at("bitDependencies");
++      arms[1]["condition"]["value"] = arms[0]["condition"]["value"];
++      break;
++    }
++  }
++  NetlistGraph malformed;
++  CHECK_THROWS(NetlistSerializer::deserialize(serialized.dump(), malformed));
++}
++
++TEST_CASE(
++    "Unsupported guarded expressions retain dependencies without certificates",
++    "[AssignmentDependencies]") {
++  const NetlistTest test(R"(
++module m(input logic a, b, p, q, clk, index, input logic [1:0] vector,
++    output wire multi, wide, dynamic_select, cast_predicate, cast_data,
++    arithmetic, nested, unknown_predicate, unknown_arm, delayed, delayed_data,
++    delayed_predicate, output bit converted, output logic procedural, state);
++  assign multi = (p && q) ? a : b;
++  assign wide = vector ? a : b;
++  assign dynamic_select = vector[index] ? a : b;
++  assign cast_predicate = bit'(p) ? a : b;
++  assign cast_data = p ? bit'(a) : bit'(b);
++  assign arithmetic = p ? (a ^ b) : a;
++  assign nested = p ? (q ? a : b) : a;
++  assign unknown_predicate = 1'bx ? a : b;
++  assign unknown_arm = p ? 1'bx : a;
++  assign #1 delayed = p ? a : b;
++  wire #2 delayed_a = a;
++  assign delayed_data = p ? delayed_a : b;
++  wire #2 delayed_p = p;
++  assign delayed_predicate = delayed_p ? a : b;
++  assign converted = p ? a : b;
++  always_comb procedural = p ? a : b;
++  always_ff @(posedge clk) state <= p ? a : b;
++endmodule
++)");
++  CHECK(test.pathExists("m.p", "m.multi"));
++  CHECK(test.pathExists("m.q", "m.multi"));
++  CHECK(test.pathExists("m.a", "m.nested"));
++  CHECK(test.pathExists("m.b", "m.nested"));
++  for (auto const &node : test.graph) {
++    if (node->kind == NodeKind::Assignment) {
++      CHECK(node->as<Assignment>().bitDependencies.empty());
++    }
++  }
++}
++
++TEST_CASE("Selected packed mode muxes retain false-arm bit dependencies",
++          "[AssignmentDependencies]") {
++  const NetlistTest test(R"(
++module m #(parameter bit DmaTestMode = 0)(input logic ddr_init_mode_i,
++    ddr_negative_mode_i, input logic [11:0] cpu_config_0_req,
++    cfgprobe_req, noc_rsp, dma_0_hw_req, probe_req,
++    output wire [11:0] cpu_config_req, cpu_config_rsp, dma_req, dma_rsp);
++  assign cpu_config_req = DmaTestMode ? cfgprobe_req :
++      ddr_init_mode_i ? cfgprobe_req : cpu_config_0_req;
++  assign cpu_config_rsp = (DmaTestMode || ddr_init_mode_i) ? '0 : noc_rsp;
++  assign dma_req = ddr_negative_mode_i ? probe_req : dma_0_hw_req;
++  assign dma_rsp = ddr_negative_mode_i ? '0 : noc_rsp;
++endmodule
++)");
++  auto serialized =
++      nlohmann::json::parse(NetlistSerializer::serialize(test.graph));
++  unsigned count = 0;
++  for (auto const &node : serialized.at("nodes")) {
++    if (node.contains("bitDependencies")) {
++      ++count;
++      CHECK_FALSE(node.contains("bitIdentity"));
++      auto const &arms = node.at("bitDependencies");
++      CHECK(arms[1]["condition"]["value"] == 0);
++      CHECK(arms[1]["sourceBounds"] == nlohmann::json::array({0, 11}));
++      CHECK(arms[1]["destinationBounds"] == nlohmann::json::array({0, 11}));
++      auto name = arms[1]["destinationSymbol"]["path"].get<std::string>();
++      CHECK(arms[1]["condition"]["symbol"]["path"] ==
++            (name.starts_with("m.cpu_") ? "m.ddr_init_mode_i"
++                                        : "m.ddr_negative_mode_i"));
++    }
++  }
++  CHECK(count == 4);
++}
+diff --git a/tests/unit/PortTests.cpp b/tests/unit/PortTests.cpp
+index 5eed57b..10303f2 100644
+--- a/tests/unit/PortTests.cpp
++++ b/tests/unit/PortTests.cpp
+@@ -1,4 +1,8 @@
+ #include "Test.hpp"
++#include "netlist/NetlistSerializer.hpp"
++
++#include <set>
++#include <tuple>
+ 
+ TEST_CASE("Multiple assignments to an output port", "[Ports]") {
+   auto const &tree = (R"(
+@@ -117,3 +121,115 @@ endmodule
+   const NetlistTest test(tree);
+   CHECK(test.graph.numNodes() > 0);
+ }
++
++TEST_CASE("Output port edges retain mapped parent ranges", "[Ports]") {
++  auto const &tree = R"(
++typedef struct packed {
++  logic awready;
++  logic [14:0] reserved;
++  logic [63:0] rdata;
++  logic [3:0] status;
++} response_t;
++module producer(output logic [63:0] rdata, output logic awready);
++  assign rdata = 64'h12345678;
++  assign awready = 1'b1;
++endmodule
++module consumer(input response_t response);
++endmodule
++module top();
++  response_t bus;
++  producer u_source(.rdata(bus.rdata), .awready(bus.awready));
++  consumer u_sink(.response(bus));
++endmodule
++)";
++  const NetlistTest test(tree);
++  auto *sink = test.graph.lookup("top.u_sink.response");
++  REQUIRE(sink != nullptr);
++  auto checkRange = [&](std::string const &path, DriverBitRange expected) {
++    auto *source = test.graph.lookup(path);
++    REQUIRE(source != nullptr);
++    size_t matches = 0;
++    for (auto const &edge : source->getOutEdges()) {
++      if (&edge->getTargetNode() == sink) {
++        REQUIRE(edge->symbol != nullptr);
++        CHECK(edge->symbol->hierarchicalPath == "top.bus");
++        CHECK(edge->bounds.toPair() == expected.toPair());
++        matches++;
++      }
++    }
++    CHECK(matches == 1);
++  };
++  checkRange("top.u_source.rdata", DriverBitRange{4, 67});
++  checkRange("top.u_source.awready", DriverBitRange{83, 83});
++}
++
++TEST_CASE("Port bindings preserve formal array lane coordinates",
++          "[Ports][PortBindings]") {
++  auto const &tree = R"(
++module producer(output logic [1:0][7:0] data);
++  assign data = 16'h1234;
++endmodule
++module consumer(input logic [1:0][7:0] data);
++endmodule
++module top();
++  logic [7:0] first, second;
++  producer u_source(.data({second, first}));
++  consumer u_sink(.data({first, second}));
++endmodule
++)";
++  BuilderOptions options;
++  options.propCutsAcrossPorts = false;
++  const NetlistTest test(tree, options);
++  auto check = [&](NetlistGraph const &graph, std::string const &path,
++                   std::string const &low, std::string const &high) {
++    auto *node = graph.lookup(path);
++    REQUIRE(node != nullptr);
++    auto const &port = node->as<Port>();
++    REQUIRE(port.bounds.toPair() == DriverBitRange(0, 15).toPair());
++    std::set<std::tuple<std::string, int32_t, int32_t, int32_t, int32_t>> seen;
++    for (auto const &binding : port.bindings) {
++      REQUIRE(binding.symbol != nullptr);
++      seen.emplace(binding.symbol->hierarchicalPath, binding.portBounds.lower(),
++                   binding.portBounds.upper(), binding.symbolBounds.lower(),
++                   binding.symbolBounds.upper());
++    }
++    using Mapping = decltype(seen)::value_type;
++    CHECK(seen == std::set<Mapping>{Mapping{low, 0, 7, 0, 7},
++                                    Mapping{high, 8, 15, 0, 7}});
++  };
++  check(test.graph, "top.u_source.data", "top.first", "top.second");
++  check(test.graph, "top.u_sink.data", "top.second", "top.first");
++  NetlistGraph loaded;
++  NetlistSerializer::deserialize(NetlistSerializer::serialize(test.graph),
++                                 loaded);
++  check(loaded, "top.u_source.data", "top.first", "top.second");
++  check(loaded, "top.u_sink.data", "top.second", "top.first");
++}
++
++TEST_CASE("Port bindings do not certify dynamic selection or state conversion",
++          "[Ports][PortBindings]") {
++  auto const &tree = R"(
++module consumer(input logic [7:0] data);
++endmodule
++module consumer2(input bit [7:0] data);
++endmodule
++module producer(output logic [7:0] data);
++  assign data = 'x;
++endmodule
++module top(input logic select, input logic [7:0] a, b,
++           input logic [1:0][7:0] data);
++  bit [7:0] two_state;
++  consumer dynamic_mux(.data(select ? a : b));
++  consumer dynamic_index(.data(data[select]));
++  consumer2 input_cast(.data(a));
++  producer output_cast(.data(two_state));
++endmodule
++)";
++  const NetlistTest test(tree);
++  for (auto const &path : {"top.dynamic_mux.data", "top.dynamic_index.data",
++                           "top.input_cast.data", "top.output_cast.data"}) {
++    auto *node = test.graph.lookup(path);
++    REQUIRE(node != nullptr);
++    CHECK(node->as<Port>().bindings.empty());
++  }
++}

@@ -7,10 +7,31 @@ on:
       - 'toolchains/idma-constraints.txt'
       - 'csr/requirements.txt'
       - '.github/workflows/dv-combined34.yml'
+      # The independent hardware build and its 312-source equivalence gate
+      # consume these authored inputs before selecting a regression scenario.
+      - 'Bender.yml'
+      - 'Bender.lock'
+      - 'config/**'
+      - 'gen/**'
+      - 'rtl/**'
+      - 'firmware/**'
+      - 'sw/common/**'
+      - 'sw/dma/**'
+      - 'csr/**'
+      - 'toolchains/**'
+      - 'requirements.txt'
       - 'config/regression.yaml'
+      - 'config/hardware-builds.yaml'
       - 'config/stimulus/tests.yaml'
       - 'config/runtime_migration.yaml'
       - 'tools/regress.py'
+      - 'tools/hardware_build.py'
+      - 'tools/generate_hardware.py'
+      - 'tools/generate.py'
+      - 'tools/ddr_chip.py'
+      - 'tools/idma_rtl.py'
+      - 'tools/ip_fetch.py'
+      - 'tests/test_hardware_build.py'
       - 'tools/ddr_split_workspace.py'
       - 'tools/combined_runtime_provenance.py'
       - 'tools/run_workspace.py'
@@ -25,6 +46,9 @@ on:
       - 'tools/selected_source_reference.py'
       - 'tools/selected_rtl_provenance.py'
       - 'tools/design_explorer.py'
+      - 'tools/design_netlist.py'
+      - 'tools/selected_preprocessor.py'
+      - 'tests/test_selected_preprocessor.py'
       - 'tools/hardware_variants.py'
       - 'tools/lint_rtl.py'
       - 'tests/test_selected_variant_diff.py'
@@ -35,8 +59,11 @@ on:
       - 'tools/full_chip_gen.py'
       - 'dv/integration/**'
       - 'dv/pcie0/host_adapter.py'
+      - 'dv/pcie0/run_rtl_smoke.py'
+      - 'dv/pcie0/prepare_rtl.py'
       - 'dv/pcie0/tlp_trace.py'
       - 'dv/ethernet0/gmii_trace.py'
+      - 'dv/ethernet0/run_mac_gmii.py'
       - 'rtl/memory/ddr4/**'
       - 'sw/integration/**'
       - 'tests/test_combined34.py'
@@ -59,14 +86,14 @@ jobs:
         with: {python-version: '3.12'}
       - name: Install configuration parser and C toolchain
         run: |
-          python3 -m pip install 'PyYAML==6.0.3'
+          python3 -m pip install -r requirements.txt
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang llvm lld
       - name: Verify selected config, C ABI and independent evidence contract
         run: |
           set -euo pipefail
           python3 -m py_compile tools/generate_combined_variant.py tools/regress.py tools/cpu_dma_firmware.py tools/full_chip_gen.py dv/integration/test_combined.py dv/integration/combined34_scoreboard.py dv/pcie0/host_adapter.py dv/pcie0/tlp_trace.py dv/ethernet0/gmii_trace.py rtl/memory/ddr4/dfi_to_protocol.py
-          python3 -m unittest tests.test_generate_combined_variant tests.test_combined34 tests.test_regression tests.test_selected_source_reference tests.test_combined_runtime_provenance tests.test_selected_variant_diff -v
+          python3 -m unittest tests.test_hardware_build tests.test_generate_combined_variant tests.test_combined34 tests.test_regression tests.test_selected_source_reference tests.test_combined_runtime_provenance tests.test_selected_variant_diff -v
           python3 tools/stimulus_catalog.py
           python3 tools/regress.py --list
           clang --target=riscv32-unknown-elf -march=rv32i -mabi=ilp32 -ffreestanding -fsyntax-only \
@@ -123,6 +150,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends verilator iverilog clang llvm lld
       - name: Verify pinned sources, generate actual LiteDRAM and replay selected source closure
+        id: combined-sources
         timeout-minutes: 30
         run: |
           set -euo pipefail
@@ -130,6 +158,7 @@ jobs:
           python3 dv/pcie0/run_rtl_smoke.py --check-pin
           PYTHONPATH=tools python3 - <<'PY'
           import json
+          import os
           from pathlib import Path
           import subprocess
           import sys
@@ -144,6 +173,8 @@ jobs:
           definition = yaml.safe_load((root / "config/regression.yaml").read_text())["tests"][PROFILE]
           folder = prepared_workspace(root, definition, lambda: subprocess.run(
               [sys.executable, "tools/regress.py", PROFILE, "--stage", "files", "--fail-fast"], check=True))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
+              outputs.write(f"files_workspace={folder.relative_to(root).as_posix()}\n")
           args = ["--files-workspace", str(folder)]
           explanation = json.loads(subprocess.check_output(
               [sys.executable, "tools/regress.py", PROFILE, "--explain", *args]))
@@ -164,6 +195,9 @@ jobs:
                          check=True)
           subprocess.run([sys.executable, "tools/stage_selected_rtl.py", "--profile", PROFILE, *args],
                          check=True)
+          subprocess.run([sys.executable, "tools/generate_hardware.py", "--build", "ethernet-ddr-pcie",
+                          "--out", ".tools/hardware-builds/ethernet-ddr-pcie/independent",
+                          "--compare-files-workspace", str(folder)], check=True)
           for name in ("variant/cpu_dma.elf", "variant/flash.hex",
                        "ddr_noc/ddr4_init_script.json", "sources.f"):
               assert (folder / name).stat().st_size > 0, name
@@ -269,10 +303,27 @@ jobs:
         with:
           name: dv-combined34-single-chip-${{ github.run_id }}
           path: |
+            ${{ steps.combined-sources.outputs.files_workspace || '_no-combined-source-workspace_' }}/
             .tools/runs/verilator/soc-ethernet-ddr-pcie/multiprotocol-closure/${{ steps.combined-build.outputs.run_id || '_no-combined-build_' }}/
             .tools/rtl-review-staging/xezim_soc_dv/soc-ethernet-ddr-pcie/
+            .tools/hardware-builds/ethernet-ddr-pcie/
             gen/projects/xezim_soc_dv/variants/ethernet-ddr-pcie/
             .tools/ddr4/litedram_sim/ddr4_manifest.json
+            config/hardware-builds.yaml
+            config/regression.yaml
+            config/soc.yaml
+            config/interface_contracts.yaml
+            config/ip.lock.yaml
+            Bender.yml
+            Bender.lock
+            rtl/memory/ddr4/toolchain.lock.yml
+            rtl/memory/ddr4/litedram_sim.yml
+            rtl/memory/ddr4/sim_geometry.yml
+            rtl/io/ethernet0/ip.lock.yml
+            dv/pcie0/upstream.lock.json
+            requirements.txt
+            csr/requirements.txt
+            toolchains/idma-constraints.txt
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 14

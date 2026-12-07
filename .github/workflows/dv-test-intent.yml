@@ -11,6 +11,7 @@ on:
       - 'tests/test_run_workspace.py'
       - 'tests/test_test_identity.py'
       - 'tools/regress.py'
+      - 'tools/hardware_build.py'
       - 'tools/selected_rtl_provenance.py'
       - '.github/workflows/dv-soc.yml'
       - 'tests/test_runtime_contract.py'
@@ -20,6 +21,7 @@ on:
       - 'docs/test-intended-flow.md'
       - '.github/workflows/dv-test-intent.yml'
       - 'config/regression.yaml'
+      - 'config/hardware-builds.yaml'
       - 'config/runtime_migration.yaml'
       - 'config/scenarios/**'
   workflow_dispatch:

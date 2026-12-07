@@ -122,6 +122,63 @@ def _relative_checked(root: Path, raw: str) -> tuple[Path, str]:
     return path, path.relative_to(root).as_posix()
 
 
+def include_header_inventory(root: Path, includes: list[str]) -> dict:
+    """Hash the exact selected header trees for any hardware source producer."""
+    # Match the existing Verilator adapter's include-header fingerprint rule:
+    # every .svh/.vh beneath each selected include directory contributes.
+    # This is deliberately a conservative *header inventory*, not a claim of
+    # true preprocessor expansion or elaborated connectivity.
+    header_sources = {}
+    for raw in includes:
+        directory = Path(raw)
+        if directory.is_symlink():
+            raise ValueError("unsafe selected include directory: " + raw)
+        directory = (directory if directory.is_absolute() else root / directory).resolve()
+        if not directory.is_relative_to(root) or not directory.is_dir():
+            raise ValueError("missing/outside selected include directory: " + raw)
+        for header in sorted(directory.rglob("*")):
+            if header.is_file() and header.suffix in (".svh", ".vh"):
+                path, rel = _relative_checked(root, str(header))
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                if rel in header_sources and header_sources[rel] != digest:
+                    raise ValueError("conflicting selected include header: " + rel)
+                header_sources[rel] = digest
+
+    return header_sources
+
+
+def generated_source_inventory(root: Path, folder: Path, selected_sources: dict,
+                               header_sources: dict) -> dict:
+    """Collect existing generated inputs without attaching execution evidence."""
+    # Include generated runtime collateral (ROM/FLASH/CSR and variant metadata)
+    # that may be consumed indirectly through plusargs or compiler includes.
+    # No run logs or third-party vendor trees are copied to this small archive.
+    generated = {}
+    for rel, sha in {**selected_sources, **header_sources}.items():
+        if rel.startswith("gen/") or rel.startswith(
+                folder.relative_to(root).as_posix() + "/"):
+            generated[rel] = sha
+    extensions = {".sv", ".svh", ".v", ".vh", ".json", ".yaml", ".yml",
+                  ".hex", ".mem", ".bin", ".elf"}
+    for subdir in ("variant", "boot", "memory", "memory-input", "csr", "ddr", "noc"):
+        directory = folder / subdir
+        if not directory.exists():
+            continue
+        if directory.is_symlink() or not directory.is_dir():
+            raise ValueError("unsafe generated collateral directory: " + subdir)
+        for child in directory.rglob("*"):
+            if child.is_symlink():
+                raise ValueError("unsafe generated collateral symlink: " + str(child))
+            if child.is_file() and child.suffix.lower() in extensions:
+                path, rel = _relative_checked(root, str(child))
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                if rel in generated and generated[rel] != digest:
+                    raise ValueError("generated source changed during capture: " + rel)
+                generated[rel] = digest
+
+    return generated
+
+
 def archive_selected_filelist(root: Path, profile: str, definition: dict,
                               plan: dict, filelist: Path, *, directory: Path | None = None) -> dict:
     """Freeze the *actual* resolved Bender sources, defines and generated files.
@@ -204,25 +261,7 @@ def archive_selected_filelist(root: Path, profile: str, definition: dict,
     if not selected_sources:
         raise ValueError("empty selected RTL closure")
 
-    # Match the existing Verilator adapter's include-header fingerprint rule:
-    # every .svh/.vh beneath each selected include directory contributes.
-    # This is deliberately a conservative *header inventory*, not a claim of
-    # true preprocessor expansion or elaborated connectivity.
-    header_sources = {}
-    for raw in plan.get("includes", []):
-        directory = Path(raw)
-        if directory.is_symlink():
-            raise ValueError("unsafe selected include directory: " + raw)
-        directory = (directory if directory.is_absolute() else root / directory).resolve()
-        if not directory.is_relative_to(root) or not directory.is_dir():
-            raise ValueError("missing/outside selected include directory: " + raw)
-        for header in sorted(directory.rglob("*")):
-            if header.is_file() and header.suffix in (".svh", ".vh"):
-                path, rel = _relative_checked(root, str(header))
-                digest = hashlib.sha256(path.read_bytes()).hexdigest()
-                if rel in header_sources and header_sources[rel] != digest:
-                    raise ValueError("conflicting selected include header: " + rel)
-                header_sources[rel] = digest
+    header_sources = include_header_inventory(root, list(plan.get("includes", [])))
 
     selected_top = None
     if plan.get("top") in ("full_chip_tb", "full_chip_dma_tb"):
@@ -231,31 +270,7 @@ def archive_selected_filelist(root: Path, profile: str, definition: dict,
             raise ValueError("expected exactly one actually selected SoC RTL top")
         selected_top = matching[0]
 
-    # Include generated runtime collateral (ROM/FLASH/CSR and variant metadata)
-    # that may be consumed indirectly through plusargs or compiler includes.
-    # No run logs or third-party vendor trees are copied to this small archive.
-    generated = {}
-    for rel, sha in {**selected_sources, **header_sources}.items():
-        if rel.startswith("gen/") or rel.startswith(
-                folder.relative_to(root).as_posix() + "/"):
-            generated[rel] = sha
-    extensions = {".sv", ".svh", ".v", ".vh", ".json", ".yaml", ".yml",
-                  ".hex", ".mem", ".bin", ".elf"}
-    for subdir in ("variant", "boot", "memory", "memory-input", "csr", "ddr", "noc"):
-        directory = folder / subdir
-        if not directory.exists():
-            continue
-        if directory.is_symlink() or not directory.is_dir():
-            raise ValueError("unsafe generated collateral directory: " + subdir)
-        for child in directory.rglob("*"):
-            if child.is_symlink():
-                raise ValueError("unsafe generated collateral symlink: " + str(child))
-            if child.is_file() and child.suffix.lower() in extensions:
-                path, rel = _relative_checked(root, str(child))
-                digest = hashlib.sha256(path.read_bytes()).hexdigest()
-                if rel in generated and generated[rel] != digest:
-                    raise ValueError("generated source changed during capture: " + rel)
-                generated[rel] = digest
+    generated = generated_source_inventory(root, folder, selected_sources, header_sources)
 
     # The fingerprint is stable across run IDs, scratch directory ordering
     # and Python dict ordering; the source paths are checkout-relative.

@@ -1,0 +1,109 @@
+schema_version: 1
+# Public source revisions are locked. Controllers are integration candidates;
+# simulation uses behavioral AXI slaves, not physical DRAM RTL.
+third_party:
+  wb2axip:
+    git: https://github.com/ZipCPU/wb2axip.git
+    commit: 2e8d3bc2d26ddc33d1881022a2a2b9d3f0c16b9b
+    license: Apache-2.0
+    modules: [rtl/wbm2axilite.v]
+  verilog_axi:
+    git: https://github.com/alexforencich/verilog-axi.git
+    commit: 516bd5dadc3365b7f9e225d2af8fe0b8d804fe53
+    license: MIT
+    modules:
+      - rtl/axi_crossbar.v
+      - rtl/axi_crossbar_wr.v
+      - rtl/axi_crossbar_rd.v
+      - rtl/axi_crossbar_addr.v
+      - rtl/axi_register_wr.v
+      - rtl/axi_register_rd.v
+      - rtl/arbiter.v
+      - rtl/priority_encoder.v
+      - rtl/axi_ram.v
+  picorv32:
+    git: https://github.com/YosysHQ/picorv32.git
+    commit: ef203c2b0a3fb793280f5114941416c425c5b461
+    license: ISC
+    modules: [picorv32.v]
+  serv:
+    git: https://github.com/olofk/serv.git
+    commit: f200eb2ed7b69ac1c6b8eddd47654522aeee5ce8
+    license: ISC
+    modules:
+      - rtl/serv_bufreg.v
+      - rtl/serv_bufreg2.v
+      - rtl/serv_alu.v
+      - rtl/serv_csr.v
+      - rtl/serv_ctrl.v
+      - rtl/serv_decode.v
+      - rtl/serv_immdec.v
+      - rtl/serv_mem_if.v
+      - rtl/serv_rf_if.v
+      - rtl/serv_rf_ram_if.v
+      - rtl/serv_rf_ram.v
+      - rtl/serv_state.v
+      - rtl/serv_debug.v
+      - rtl/serv_top.v
+      - rtl/serv_rf_top.v
+      - rtl/serv_aligner.v
+      - rtl/serv_compdec.v
+  pulp_idma:
+    git: https://github.com/pulp-platform/iDMA.git
+    commit: a6b1d6657c03998b6df0baf905d7babd006ba614
+    license: Solderpad-0.51
+    integration: dual_dma_full_chip_rtl_verified_cpu_firmware_pending
+  pulp_axi:
+    git: https://github.com/pulp-platform/axi.git
+    commit: 70b8e54fd460e3308e58be596ceb3566a6e3576e
+    license: Solderpad-0.51
+    integration: planned
+  floonoc:
+    git: https://github.com/pulp-platform/FlooNoC.git
+    commit: 05368bdff914f91a48b47c4ceddfc6ff266c6b3a
+    license: Solderpad-0.51
+    integration: scoped_noc_bfm_and_chip_boot
+  litedram:
+    git: https://github.com/enjoy-digital/litedram.git
+    commit: 3506dc02e2b790011c1c147e2aad4541a6ddf836
+    license: BSD-2-Clause
+    integration: planned
+  hisa_hbm:
+    git: https://github.com/HiSA-Team/HBMController.git
+    commit: 2bff825b54b42176c544ed2326d26ec91d660bc2
+    integration: planned
+    dependency: AMD-Xilinx-HBM-PHY-and-Questa
+
+  # EXPERIMENTAL DIGITAL PCIe link: source-pinned, NOT trained or qualified.
+  # OpenPCIe README and source headers claim MIT but no root LICENSE is checked
+  # in at this commit. Resolve source/dependency redistribution terms before
+  # vendoring or distributing a derivative endpoint.
+  pcie_endpoint_openpcie:
+    git: https://github.com/isomoye-msu/pcie_datalink_layer.git
+    commit: 4b4779c6c68048240c9a625b45156e864bf6105a
+    license: needs-review-upstream-mit-claim-no-root-license
+    integration: digital_link_candidate_unqualified
+    modules:
+      - src/pcie_phy_core/pcie_phy_top.sv
+      - src/pcie_cfg/pcie_config.rdl
+      - pcie_phy.core
+    submodules:
+      - src/async_fifo
+      - src/verilog-pcie
+      - src/verilog-axis
+  # GPLv3 ROOT-COMPLEX *TESTBENCH* ONLY. Never combine into delivered RTL.
+  pcie_host_pcievhost:
+    git: https://github.com/wyvernSemi/pcievhost.git
+    commit: b82b2ff3a047f742354c9607dea34b9b97bf108c
+    license: GPL-3.0
+    integration: simulation_host_only
+    modules:
+      - verilog/pcieVHost/pcieVHostPipex1.v
+      - verilog/testpipex1/makefile.verilator
+      - LICENSE
+  pcie_host_vproc:
+    git: https://github.com/wyvernSemi/vproc.git
+    commit: ae80e5b5cb43d4e9f82f9d45aa3b614e053f9df4
+    license: GPL-3.0
+    integration: simulation_host_dependency_only
+    modules: [LICENSE, README.md]

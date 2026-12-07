@@ -10,6 +10,7 @@ on:
       - 'config/**'
       - 'tools/idma_rtl.py'
       - 'tools/regress.py'
+      - 'tools/hardware_build.py'
       - 'tools/run_workspace.py'
       - 'tools/test_identity.py'
       - 'tests/test_run_workspace.py'

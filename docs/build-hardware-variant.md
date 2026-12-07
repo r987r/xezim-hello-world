@@ -1,4 +1,49 @@
-# Rebuild a selected hardware variant using the existing generator
+# Generate and compare the selected hardware variant
+
+## Independent hardware input
+
+[`config/hardware-builds.yaml`](../config/hardware-builds.yaml) names the existing
+`ethernet-ddr-pcie` hardware selection. It owns the Bender targets, pinned IP
+selection, compiler top, shared FlooNoC source policy and existing firmware
+generation options. `config/soc.yaml` remains the architecture authority.
+`tools/hardware_build.py` composes the existing DDR, CPU firmware, Ethernet and
+PCIe emitters for both independent generation and the regression runner.
+
+After installing the pinned tools and generating real LiteDRAM Verilog using
+the [combined CI setup](../.github/workflows/dv-combined34.yml), run:
+
+```sh
+python3 tools/generate_hardware.py --build ethernet-ddr-pcie
+```
+
+The command creates a fresh directory under
+`.tools/hardware-builds/ethernet-ddr-pcie/` and prints its location. It reads the
+authored hardware input directly, without reading a regression profile or
+dispatching a test. `sources.f` contains the ordered compiler inputs, and
+`hardware-inputs.json` binds all 312 source hashes, selected include headers,
+generated RTL and firmware, source locks, flags and input configuration.
+These files are generation evidence; they carry no test identity or runtime
+result. `--out` selects a new, empty directory beneath the same build root.
+
+To compare with the exact workspace printed by the existing
+`regress.py chip-ethernet-ddr-pcie --stage files --fail-fast` command:
+
+```sh
+python3 tools/generate_hardware.py --build ethernet-ddr-pcie \
+  --compare-files-workspace "$workspace"
+```
+
+This independently regenerates the hardware inputs and verifies the original
+regression source archive before comparing every source, header, generated
+asset, define and compiler argument, plus the full ordered filelist. The
+comparison reuses the existing relocation helper: only the owned output
+directory, PCIe bridge location and unique known firmware image references
+are normalized. Changed RTL, firmware, headers, source order, extra image
+references or a stale archive fail the comparison. CI performs this check
+beside its existing source qualification and retains both original manifests
+and `regression-equivalence.json`.
+
+## Review a regression-selected source archive
 
 The full-chip Ethernet+DDR+PCIe hardware variant is **not** the tracked
 default `gen/chip/soc_top.sv`. This tool invokes the **real**
@@ -61,9 +106,9 @@ simulator or rewrites the tracked reference.
 
 ## Generator-owned combined RTL (P0 #184)
 
-The canonical generator now has an **opt-in** publication target, built from
-the same live `regress.py chip-ethernet-ddr-pcie --stage files` source
-selection rather than from a downloaded CI archive:
+The canonical generator has an **opt-in** publication target. It verifies the
+regression's compatibility with the authored hardware input, then uses the
+same shared composition driver through the existing source archive path:
 
 ```sh
 # After the existing dv-combined34 pinned Bender/FlooGen/LiteDRAM/C tools

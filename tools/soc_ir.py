@@ -260,7 +260,7 @@ def compile_ir(soc: dict, topology: dict) -> dict:
         "evidence": "declared_soc_plus_generated_topology_not_rtl_elaboration",
         "known_limitations": [
             "RTL emitters do not yet consume this IR",
-            "named variants beyond default still use legacy regress.py mode selection",
+            "optional variants other than the named ethernet-ddr-pcie build still use regression mode selection",
             "bit-accurate instance ports require independent #46 elaboration",
         ],
     }

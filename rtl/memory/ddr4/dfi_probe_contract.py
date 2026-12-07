@@ -16,6 +16,29 @@ DFI_FIELDS = ("cs_n", "act_n", "ras_n", "cas_n", "we_n",
               "bank", "address", "rddata_en", "rddata_valid", "wrdata_en")
 BANK_FIELDS = ("read", "write_port_we")
 
+# Static controller/PHY-model interface, separate from the passive VPI probes.
+# These declarations do not expose more simulator signals or add stimulus.
+DFI_TO_PHY_FIELDS = ("address", "bank", "cas_n", "cs_n", "ras_n", "we_n",
+                     "cke", "odt", "reset_n", "act_n", "wrdata", "wrdata_en",
+                     "wrdata_mask", "rddata_en")
+DFI_FROM_PHY_FIELDS = ("rddata", "rddata_valid")
+DFI_UNCONSUMED_MODEL_FIELDS = ("cke", "odt", "reset_n", "act_n", "rddata_en", "wrdata_en")
+
+
+def boundary_signal_pairs() -> list[dict]:
+    """Expected internal symbol aliases; the compiler must prove every pair."""
+    result = []
+    for phase in range(PHASES):
+        for field in DFI_TO_PHY_FIELDS + DFI_FROM_PHY_FIELDS:
+            controller = f"soc_litedramcore_master_p{phase}_{field}"
+            phy = f"soc_ddrphy_dfi_p{phase}_{field}"
+            source, destination = ((phy, controller) if field in DFI_FROM_PHY_FIELDS
+                                   else (controller, phy))
+            result.append({"name": f"dfi_p{phase}_{field}", "phase": phase,
+                           "field": field, "source": source, "destination": destination,
+                           "consumer_required": field not in DFI_UNCONSUMED_MODEL_FIELDS})
+    return result
+
 
 def signal_names() -> list[str]:
     names = [

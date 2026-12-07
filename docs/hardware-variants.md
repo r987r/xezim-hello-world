@@ -30,8 +30,13 @@ variants. Use `make check-generated` for the default tree and
 and portable-filelist replay. Run-specific source review copies remain in
 `.tools/`.
 
-The combined generator still selects hardware through the existing
-regression profile. Independent hardware build inputs and selected
-semantic/bit-level qualification remain under
-[#184](https://github.com/r987r/xezim-hello-world/issues/184); checked-in RTL
-alone does not complete those gates.
+The combined build is authored in
+[`config/hardware-builds.yaml`](../config/hardware-builds.yaml), independently
+of the regression profile. Use
+`python3 tools/generate_hardware.py --build ethernet-ddr-pcie` to generate its
+312 compiler inputs without dispatching a test. The runner and generated
+variant publisher consume the same source policy and composition driver;
+compatibility checks reject a regression selection that differs from the
+named hardware build. See the [build and comparison commands](build-hardware-variant.md).
+Selected semantic and bit-level qualification still requires its own evidence
+under [#184](https://github.com/r987r/xezim-hello-world/issues/184).

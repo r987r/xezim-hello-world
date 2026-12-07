@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "evidence": "historical_git_source_pin_change_not_selected_elaboration_or_runtime",
+  "repository": "r987r/xezim-hello-world",
+  "source_path": "config/ip.lock.yaml",
+  "source_pr": 232,
+  "historical_source_review_pr": 262,
+  "historical_actions_archives_replayed": false,
+  "before": {
+    "commit": "134a9942680fc1ae1d5df4ee12e67e455695a129",
+    "git_blob_sha": "4a1fb39df6f19460bbba8d9a997d863eb4e5c673",
+    "sha256": "927ac488da10d3af67d99c7f8f6eb09466cad80f8863c7e254e7609818ad5acb",
+    "source_url": "https://github.com/r987r/xezim-hello-world/blob/134a9942680fc1ae1d5df4ee12e67e455695a129/config/ip.lock.yaml",
+    "byte_count": 2414,
+    "source_file": "source-pin-history-before.yaml"
+  },
+  "after": {
+    "commit": "e3ff69453f565175ca5286eac189b4447eb9b1a0",
+    "git_blob_sha": "4e72ca335617b47592f20f8e9d90359d42e3f30a",
+    "sha256": "37cacf84332e605648cb9a05c89c826dafaddd6cc1926f468fead7fc12fff5a4",
+    "source_url": "https://github.com/r987r/xezim-hello-world/blob/e3ff69453f565175ca5286eac189b4447eb9b1a0/config/ip.lock.yaml",
+    "byte_count": 3768,
+    "source_file": "source-pin-history-after.yaml"
+  }
+}

@@ -1,0 +1,25 @@
+schema_version: 1
+
+# Bender owns compiler ordering. Both hardware generation and regression use
+# this exact pinned FlooNoC subset, including its existing exclusions.
+upstream_noc:
+  targets: [rtl, cc_no_deprecated]
+  exclude_paths:
+    - '/(idma|fpnew|fpu_div_sqrt_mvp|register_interface|obi|axi_stream|apb|common_verification)-[^/]+/'
+    - '/src/deprecated/pad_functional[.]sv'
+
+builds:
+  ethernet-ddr-pcie:
+    soc_config: config/soc.yaml
+    sources: noc
+    ip: [picorv32, serv, wb2axip, verilog_axi, pulp_idma]
+    bender_targets: [chip_boot, dma]
+    top: full_chip_tb
+    args: []
+    # Existing CPU firmware and generator options, consumed directly by the
+    # shared composition driver. No regression profile is required to build.
+    firmware_options:
+      pcie_host_mode: true
+      ethernet_cpu_mode: true
+      real_ddr_mode: true
+      combined_mode: true

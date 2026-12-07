@@ -11,6 +11,7 @@ on:
       - 'tests/test_ddr_mrs_rdl.py'
       - 'dv/full_chip/**'
       - 'config/regression.yaml'
+      - 'config/hardware-builds.yaml'
       - 'tools/ddr_chip.py'
       - 'tools/ddr_split_workspace.py'
       - 'tools/run_workspace.py'
@@ -24,6 +25,7 @@ on:
       - 'tools/full_chip_gen.py'
       - 'tools/cpu_dma_firmware.py'
       - 'tools/regress.py'
+      - 'tools/hardware_build.py'
       - 'Bender.yml'
       - '.github/workflows/ddr4-fullchip.yml'
   workflow_dispatch:

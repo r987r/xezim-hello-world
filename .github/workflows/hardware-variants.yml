@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - 'config/regression.yaml'
+      - 'config/hardware-builds.yaml'
+      - 'tools/hardware_build.py'
       - 'tools/test_identity.py'
       - 'tools/hardware_variants.py'
       - 'tests/test_hardware_variants.py'
