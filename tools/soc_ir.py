@@ -76,6 +76,91 @@ def normalize_soc(soc: dict) -> dict:
     return doc
 
 
+def compile_source_ir(soc: dict) -> dict:
+    """Canonical source input before NoC generation, independent of test mode.
+
+    The semantic configuration is shared with compile_ir. Keep named-list
+    traversal order separately: existing emitters use it for port indices,
+    packed arrays and generated text. Do not silently reorder hardware.
+    """
+    config = normalize_soc(soc)
+    order = {
+        "subsystems": [row["name"] for row in soc["subsystems"]],
+        "memory_targets": [row["name"] for row in soc["memory_targets"]],
+        "address_map": {
+            plane: [row["name"] for row in regions]
+            for plane, regions in soc["address_map"].items()
+        },
+        "networks": {
+            name: {
+                field: ([row["name"] for row in network[field]]
+                        if field == "outputs" else list(network[field]))
+                for field in ("outputs", "reachable_subsystems") if field in network
+            }
+            for name, network in soc["networks"].items()
+        },
+    }
+    body = {"schema_version": SCHEMA, "project": config["name"],
+            "config": config, "canonical_config_sha256": digest(config),
+            "emission_order": order}
+    return {**body, "source_ir_sha256": digest(body)}
+
+
+def emitter_config(source_ir: dict) -> dict:
+    """Resolve the shared source IR into the legacy emitter's ordered inputs.
+
+    This compatibility boundary consumes the canonical values (not the
+    original YAML object) and rejects stale identities or incomplete order.
+    It is not a generic RTL wiring implementation or an elaborated graph.
+    """
+    if not isinstance(source_ir, dict):
+        raise SocIRError("invalid source IR")
+    body = {k: v for k, v in source_ir.items() if k != "source_ir_sha256"}
+    if (body.get("schema_version") != SCHEMA
+            or source_ir.get("source_ir_sha256") != digest(body)):
+        raise SocIRError("source IR identity mismatch")
+    cfg = copy.deepcopy(body["config"])
+    if (body["project"] != cfg["name"]
+            or body["canonical_config_sha256"] != digest(cfg)
+            or cfg != normalize_soc(cfg)):
+        raise SocIRError("noncanonical source IR configuration")
+    order = body["emission_order"]
+
+    def restore(rows, names, kind):
+        indexed = unique(rows, "name", kind)
+        if (not isinstance(names, list) or len(names) != len(indexed)
+                or set(names) != set(indexed)):
+            raise SocIRError("incomplete or foreign emission order: " + kind)
+        return [indexed[name] for name in names]
+
+    for field in ("subsystems", "memory_targets"):
+        cfg[field] = restore(cfg[field], order[field], field)
+    if set(order["address_map"]) != set(cfg["address_map"]):
+        raise SocIRError("foreign address plane emission order")
+    for plane in cfg["address_map"]:
+        cfg["address_map"][plane] = restore(
+            cfg["address_map"][plane], order["address_map"][plane], plane)
+    if set(order["networks"]) != set(cfg["networks"]):
+        raise SocIRError("foreign network emission order")
+    for name, network in cfg["networks"].items():
+        expected = {f for f in ("outputs", "reachable_subsystems") if f in network}
+        if set(order["networks"][name]) != expected:
+            raise SocIRError("missing network emission order: " + name)
+        if "outputs" in network:
+            network["outputs"] = restore(
+                network["outputs"], order["networks"][name]["outputs"], name)
+        if "reachable_subsystems" in network:
+            refs = order["networks"][name]["reachable_subsystems"]
+            if (not isinstance(refs, list)
+                    or len(refs) != len(network["reachable_subsystems"])
+                    or set(refs) != set(network["reachable_subsystems"])):
+                raise SocIRError("invalid reachable subsystem emission order: " + name)
+            network["reachable_subsystems"] = list(refs)
+    if compile_source_ir(cfg) != source_ir:
+        raise SocIRError("source IR round-trip mismatch")
+    return cfg
+
+
 def compile_ir(soc: dict, topology: dict) -> dict:
     """Compile the source-authoritative SoC and generated NoC contract.
 
@@ -90,7 +175,8 @@ def compile_ir(soc: dict, topology: dict) -> dict:
     # Use the existing SoC validator: never fork an address, boot or
     # subsystem placement policy in a second schema.
     validate_soc(soc)
-    cfg = normalize_soc(soc)
+    source_ir = compile_source_ir(soc)
+    cfg = source_ir["config"]
     subsystem_names = set(unique(cfg["subsystems"], "name", "subsystem"))
     memories = unique(cfg["memory_targets"], "name", "memory target")
     nodes = unique(topology["instances"], "name", "RTL instance")
