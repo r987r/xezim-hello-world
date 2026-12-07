@@ -6,9 +6,13 @@ CPU/Config-NoC/CSR block must own that traffic. Isolated unit tests are
 intentionally not included in this full-chip-only policy.
 """
 import ast
+import json
 from pathlib import Path
 import re
+import sys
+import tempfile
 import unittest
+import yaml
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -49,14 +53,35 @@ class OutboundOwnershipContract(unittest.TestCase):
         self.assertIn("self.host_mem",source)
 
     def test_real_config_noc_owns_requester_and_firmware(self):
-        gen=(ROOT/"tools/full_chip_gen.py").read_text()
+        sys.path.insert(0, str(ROOT / "tools"))
+        import full_chip_gen
+        import pcie_outbound
+        cfg = yaml.safe_load((ROOT / "config/soc.yaml").read_text())
+        noc = json.loads((ROOT / "gen/supernoc/manifest.json").read_text())
+        flash = next(row for row in cfg["address_map"]["data"] if row["name"] == "boot.flash")
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary)
+            manifest = full_chip_gen.emit(
+                cfg, noc, ROOT / "gen/noc/floonoc", out,
+                cpu0_run_hook=int(flash["base"], 0) + 0x1000,
+                cpu_dma_mode=True, pcie_host_mode=True, pcie_outbound_mode=True)
+            gen = (out / "soc_top.sv").read_text()
         csr=(ROOT/"rtl/adapters/pcie_requester_axi_regs.sv").read_text()
         fw=(ROOT/"sw/dma/tests/cpu_dma_run.c").read_text()
         api=(ROOT/"sw/pcie/pcie_requester.h").read_text()
         build=(ROOT/"tools/regress.py").read_text()
-        self.assertIn("pcie_requester_axi_regs",gen)
-        self.assertIn("**pcie_outbound.csr_ports()",gen)
-        self.assertIn("'live_pcie_requester_axi4_lite'",gen)
+        selected = next(row for row in manifest["peripheral_subsystems"]
+                        if row["ip"] == "verilog_pcie")
+        self.assertEqual(selected["csr_attachment"], "live_pcie_requester_axi4_lite")
+        self.assertEqual(selected["csr_module"], "pcie_requester_axi_regs")
+        self.assertEqual(selected["csr_instance"], "u_pcie_requester_csrs")
+        block = re.search(r"pcie_requester_axi_regs\s*#\(.*?\)\s*u_pcie_requester_csrs\s*\((.*?)\n  \);",
+                          gen, re.DOTALL)
+        self.assertIsNotNone(block)
+        self.assertIn(".cfg_req_i(s_pcie0_local_config_controller_regs_req)", block.group(1))
+        self.assertIn(".cfg_rsp_o(s_pcie0_local_config_controller_regs_rsp)", block.group(1))
+        for port, signal in pcie_outbound.csr_ports().items():
+            self.assertIn(f".{port}({signal})", block.group(1))
         self.assertIn("pcie_requester_axi_regs.sv",build)
         self.assertIn("axi_to_axi_lite",csr)
         self.assertIn("s_axis_write_desc_valid = wr_pending_q",csr)

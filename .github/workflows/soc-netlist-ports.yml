@@ -4,6 +4,9 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'tools/noc_plan.py'
+      - 'tools/soc_ip_compose.py'
+      - 'tools/subsystem_plugin_contract.py'
       - 'tools/soc_netlist_ports.py'
       - 'tools/soc_port_contract.py'
       - 'tools/port_bit_evidence.py'

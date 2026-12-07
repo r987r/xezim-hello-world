@@ -1,0 +1,4985 @@
+{
+  "build_ir_sha256": "894c2b2d98dc4204de1caf2bce978b96ce317deb5d4720d4d8d2d99a28e0452e",
+  "clock_domains": {
+    "soc": {
+      "source_port": "clk_i"
+    }
+  },
+  "evidence": "resolved_source_noc_plan_not_elaborated_connectivity",
+  "interface_contracts": {
+    "defaults": {
+      "axi4": {
+        "max_burst_beats": 16,
+        "max_pending_reads": 4,
+        "max_pending_writes": 4
+      },
+      "axi4_lite": {
+        "max_burst_beats": 1,
+        "max_pending_reads": 1,
+        "max_pending_writes": 1
+      }
+    },
+    "fabric_parameters": {
+      "global_config": {
+        "AtopSupport": false,
+        "BRoBSize": 2,
+        "BRoBType": "NoRoB",
+        "MaxAtomicTxns": 0,
+        "MaxTxns": 2,
+        "MaxTxnsPerId": 3,
+        "MaxUniqueIds": 2,
+        "RRoBSize": 2,
+        "RRoBType": "NoRoB"
+      },
+      "global_data": {
+        "AtopSupport": false,
+        "BRoBSize": 8,
+        "BRoBType": "NoRoB",
+        "MaxAtomicTxns": 0,
+        "MaxTxns": 8,
+        "MaxTxnsPerId": 9,
+        "MaxUniqueIds": 4,
+        "RRoBSize": 8,
+        "RRoBType": "NoRoB"
+      },
+      "local_config": {
+        "AtopSupport": false,
+        "BRoBSize": 2,
+        "BRoBType": "NoRoB",
+        "MaxAtomicTxns": 0,
+        "MaxTxns": 2,
+        "MaxTxnsPerId": 3,
+        "MaxUniqueIds": 2,
+        "RRoBSize": 2,
+        "RRoBType": "NoRoB"
+      },
+      "local_data": {
+        "AtopSupport": false,
+        "BRoBSize": 8,
+        "BRoBType": "NoRoB",
+        "MaxAtomicTxns": 0,
+        "MaxTxns": 8,
+        "MaxTxnsPerId": 9,
+        "MaxUniqueIds": 4,
+        "RRoBSize": 8,
+        "RRoBType": "NoRoB"
+      },
+      "memory_data": {
+        "M_ISSUE": 4,
+        "S_ACCEPT": 16,
+        "S_THREADS": 2
+      },
+      "memory_local_data": {
+        "AtopSupport": false,
+        "BRoBSize": 8,
+        "BRoBType": "NoRoB",
+        "MaxAtomicTxns": 0,
+        "MaxTxns": 8,
+        "MaxTxnsPerId": 9,
+        "MaxUniqueIds": 4,
+        "RRoBSize": 8,
+        "RRoBType": "NoRoB"
+      }
+    },
+    "instance_overrides": {
+      "compute1": {
+        "local_data": {
+          "max_pending_reads": 2,
+          "max_pending_writes": 2
+        }
+      }
+    },
+    "port_overrides": {
+      "compute0.local_data.cpu_in": {
+        "max_pending_reads": 1,
+        "max_pending_writes": 1
+      },
+      "compute1.local_data.cpu_in": {
+        "max_pending_reads": 1,
+        "max_pending_writes": 1
+      }
+    },
+    "schema_version": 1
+  },
+  "interface_contracts_sha256": "5c791d4ec61c44abf27e2cb4059103be6d108749bdd791564ae9517b695bb03e",
+  "kind": "resolved_noc_build",
+  "noc_links": [
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "from": {
+        "endpoint": "global_out",
+        "network": "compute0_local_data"
+      },
+      "id": "compute0_local_data.global_out->global_data.compute0",
+      "id_width": 5,
+      "protocol": "axi4",
+      "reset": "soc",
+      "to": {
+        "endpoint": "compute0",
+        "network": "global_data"
+      },
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "from": {
+        "endpoint": "compute0_sram",
+        "network": "global_data"
+      },
+      "id": "global_data.compute0_sram->compute0_local_data.global_in",
+      "id_width": 4,
+      "protocol": "axi4",
+      "reset": "soc",
+      "to": {
+        "endpoint": "global_in",
+        "network": "compute0_local_data"
+      },
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "from": {
+        "endpoint": "global_out",
+        "network": "compute0_local_config"
+      },
+      "id": "compute0_local_config.global_out->global_config.compute0",
+      "id_width": 1,
+      "protocol": "axi4",
+      "reset": "soc",
+      "to": {
+        "endpoint": "compute0",
+        "network": "global_config"
+      },
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "from": {
+        "endpoint": "compute0_regs",
+        "network": "global_config"
+      },
+      "id": "global_config.compute0_regs->compute0_local_config.global_in",
+      "id_width": 1,
+      "protocol": "axi4",
+      "reset": "soc",
+      "to": {
+        "endpoint": "global_in",
+        "network": "compute0_local_config"
+      },
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "from": {
+        "endpoint": "global_out",
+        "network": "compute1_local_data"
+      },
+      "id": "compute1_local_data.global_out->global_data.compute1",
+      "id_width": 5,
+      "protocol": "axi4",
+      "reset": "soc",
+      "to": {
+        "endpoint": "compute1",
+        "network": "global_data"
+      },
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "from": {
+        "endpoint": "compute1_sram",
+        "network": "global_data"
+      },
+      "id": "global_data.compute1_sram->compute1_local_data.global_in",
+      "id_width": 4,
+      "protocol": "axi4",
+      "reset": "soc",
+      "to": {
+        "endpoint": "global_in",
+        "network": "compute1_local_data"
+      },
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "from": {
+        "endpoint": "global_out",
+        "network": "compute1_local_config"
+      },
+      "id": "compute1_local_config.global_out->global_config.compute1",
+      "id_width": 1,
+      "protocol": "axi4",
+      "reset": "soc",
+      "to": {
+        "endpoint": "compute1",
+        "network": "global_config"
+      },
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "from": {
+        "endpoint": "compute1_regs",
+        "network": "global_config"
+      },
+      "id": "global_config.compute1_regs->compute1_local_config.global_in",
+      "id_width": 1,
+      "protocol": "axi4",
+      "reset": "soc",
+      "to": {
+        "endpoint": "global_in",
+        "network": "compute1_local_config"
+      },
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "from": {
+        "endpoint": "global_out",
+        "network": "pcie0_local_data"
+      },
+      "id": "pcie0_local_data.global_out->global_data.pcie0",
+      "id_width": 5,
+      "protocol": "axi4",
+      "reset": "soc",
+      "to": {
+        "endpoint": "pcie0",
+        "network": "global_data"
+      },
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "from": {
+        "endpoint": "pcie0_sram",
+        "network": "global_data"
+      },
+      "id": "global_data.pcie0_sram->pcie0_local_data.global_in",
+      "id_width": 4,
+      "protocol": "axi4",
+      "reset": "soc",
+      "to": {
+        "endpoint": "global_in",
+        "network": "pcie0_local_data"
+      },
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "from": {
+        "endpoint": "global_out",
+        "network": "pcie0_local_config"
+      },
+      "id": "pcie0_local_config.global_out->global_config.pcie0",
+      "id_width": 1,
+      "protocol": "axi4",
+      "reset": "soc",
+      "to": {
+        "endpoint": "pcie0",
+        "network": "global_config"
+      },
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "from": {
+        "endpoint": "pcie0_regs",
+        "network": "global_config"
+      },
+      "id": "global_config.pcie0_regs->pcie0_local_config.global_in",
+      "id_width": 1,
+      "protocol": "axi4",
+      "reset": "soc",
+      "to": {
+        "endpoint": "global_in",
+        "network": "pcie0_local_config"
+      },
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "from": {
+        "endpoint": "global_out",
+        "network": "ethernet0_local_data"
+      },
+      "id": "ethernet0_local_data.global_out->global_data.ethernet0",
+      "id_width": 5,
+      "protocol": "axi4",
+      "reset": "soc",
+      "to": {
+        "endpoint": "ethernet0",
+        "network": "global_data"
+      },
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "from": {
+        "endpoint": "ethernet0_sram",
+        "network": "global_data"
+      },
+      "id": "global_data.ethernet0_sram->ethernet0_local_data.global_in",
+      "id_width": 4,
+      "protocol": "axi4",
+      "reset": "soc",
+      "to": {
+        "endpoint": "global_in",
+        "network": "ethernet0_local_data"
+      },
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "from": {
+        "endpoint": "global_out",
+        "network": "ethernet0_local_config"
+      },
+      "id": "ethernet0_local_config.global_out->global_config.ethernet0",
+      "id_width": 1,
+      "protocol": "axi4",
+      "reset": "soc",
+      "to": {
+        "endpoint": "ethernet0",
+        "network": "global_config"
+      },
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "from": {
+        "endpoint": "ethernet0_regs",
+        "network": "global_config"
+      },
+      "id": "global_config.ethernet0_regs->ethernet0_local_config.global_in",
+      "id_width": 1,
+      "protocol": "axi4",
+      "reset": "soc",
+      "to": {
+        "endpoint": "global_in",
+        "network": "ethernet0_local_config"
+      },
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "from": {
+        "endpoint": "memory_ingress0",
+        "network": "global_data"
+      },
+      "id": "global_data.memory_ingress0->memory0_local_data.memory_ingress0",
+      "id_width": 4,
+      "protocol": "axi4",
+      "reset": "soc",
+      "to": {
+        "endpoint": "memory_ingress0",
+        "network": "memory0_local_data"
+      },
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "from": {
+        "endpoint": "memory_ingress1",
+        "network": "global_data"
+      },
+      "id": "global_data.memory_ingress1->memory0_local_data.memory_ingress1",
+      "id_width": 4,
+      "protocol": "axi4",
+      "reset": "soc",
+      "to": {
+        "endpoint": "memory_ingress1",
+        "network": "memory0_local_data"
+      },
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "from": {
+        "endpoint": "memory0_regs",
+        "network": "global_config"
+      },
+      "id": "global_config.memory0_regs->memory0_local_config.global_in",
+      "id_width": 1,
+      "protocol": "axi4",
+      "reset": "soc",
+      "to": {
+        "endpoint": "global_in",
+        "network": "memory0_local_config"
+      },
+      "user_width": 1
+    }
+  ],
+  "noc_ports": [
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "input",
+      "endpoint": "cpu",
+      "exposed": true,
+      "id": "compute0_local_config.cpu",
+      "id_width": 1,
+      "interface": "axi_in",
+      "logical_protocol": "axi4_lite",
+      "network": "compute0_local_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "output",
+      "endpoint": "dma_regs",
+      "exposed": true,
+      "id": "compute0_local_config.dma_regs",
+      "id_width": 1,
+      "interface": "axi_out",
+      "logical_protocol": "axi4_lite",
+      "network": "compute0_local_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 1073741824,
+          "size": 65536
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "input",
+      "endpoint": "global_in",
+      "exposed": false,
+      "id": "compute0_local_config.global_in",
+      "id_width": 1,
+      "interface": "axi_in",
+      "logical_protocol": "axi4_lite",
+      "network": "compute0_local_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "output",
+      "endpoint": "global_out",
+      "exposed": false,
+      "id": "compute0_local_config.global_out",
+      "id_width": 1,
+      "interface": "axi_out",
+      "logical_protocol": "axi4_lite",
+      "network": "compute0_local_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 1073807360,
+          "size": 65536
+        },
+        {
+          "base": 1074003968,
+          "size": 65536
+        },
+        {
+          "base": 1074069504,
+          "size": 65536
+        },
+        {
+          "base": 1073938432,
+          "size": 4096
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "output",
+      "endpoint": "reset_ctrl",
+      "exposed": true,
+      "id": "compute0_local_config.reset_ctrl",
+      "id_width": 1,
+      "interface": "axi_out",
+      "logical_protocol": "axi4_lite",
+      "network": "compute0_local_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 1073872896,
+          "size": 4096
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "output",
+      "endpoint": "boot_flash",
+      "exposed": true,
+      "id": "compute0_local_data.boot_flash",
+      "id_width": 5,
+      "interface": "axi_out",
+      "logical_protocol": "axi4",
+      "network": "compute0_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 536870912,
+          "size": 65536
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "output",
+      "endpoint": "boot_rom",
+      "exposed": true,
+      "id": "compute0_local_data.boot_rom",
+      "id_width": 5,
+      "interface": "axi_out",
+      "logical_protocol": "axi4",
+      "network": "compute0_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 0,
+          "size": 4096
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "input",
+      "endpoint": "cpu",
+      "exposed": true,
+      "id": "compute0_local_data.cpu",
+      "id_width": 4,
+      "interface": "axi_in",
+      "logical_protocol": "axi4",
+      "network": "compute0_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "input",
+      "endpoint": "dma",
+      "exposed": true,
+      "id": "compute0_local_data.dma",
+      "id_width": 4,
+      "interface": "axi_in",
+      "logical_protocol": "axi4",
+      "network": "compute0_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "input",
+      "endpoint": "global_in",
+      "exposed": false,
+      "id": "compute0_local_data.global_in",
+      "id_width": 4,
+      "interface": "axi_in",
+      "logical_protocol": "axi4",
+      "network": "compute0_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "output",
+      "endpoint": "global_out",
+      "exposed": false,
+      "id": "compute0_local_data.global_out",
+      "id_width": 5,
+      "interface": "axi_out",
+      "logical_protocol": "axi4",
+      "network": "compute0_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 285212672,
+          "size": 1048576
+        },
+        {
+          "base": 301989888,
+          "size": 1048576
+        },
+        {
+          "base": 318767104,
+          "size": 1048576
+        },
+        {
+          "base": 4294967296,
+          "size": 1073741824
+        },
+        {
+          "base": 5368709120,
+          "size": 1073741824
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "output",
+      "endpoint": "sram",
+      "exposed": true,
+      "id": "compute0_local_data.sram",
+      "id_width": 5,
+      "interface": "axi_out",
+      "logical_protocol": "axi4",
+      "network": "compute0_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 268435456,
+          "size": 1048576
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "input",
+      "endpoint": "cpu",
+      "exposed": true,
+      "id": "compute1_local_config.cpu",
+      "id_width": 1,
+      "interface": "axi_in",
+      "logical_protocol": "axi4_lite",
+      "network": "compute1_local_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "output",
+      "endpoint": "dma_regs",
+      "exposed": true,
+      "id": "compute1_local_config.dma_regs",
+      "id_width": 1,
+      "interface": "axi_out",
+      "logical_protocol": "axi4_lite",
+      "network": "compute1_local_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 1073807360,
+          "size": 65536
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "input",
+      "endpoint": "global_in",
+      "exposed": false,
+      "id": "compute1_local_config.global_in",
+      "id_width": 1,
+      "interface": "axi_in",
+      "logical_protocol": "axi4_lite",
+      "network": "compute1_local_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "output",
+      "endpoint": "global_out",
+      "exposed": false,
+      "id": "compute1_local_config.global_out",
+      "id_width": 1,
+      "interface": "axi_out",
+      "logical_protocol": "axi4_lite",
+      "network": "compute1_local_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 1073741824,
+          "size": 65536
+        },
+        {
+          "base": 1073872896,
+          "size": 4096
+        },
+        {
+          "base": 1074003968,
+          "size": 65536
+        },
+        {
+          "base": 1074069504,
+          "size": 65536
+        },
+        {
+          "base": 1073938432,
+          "size": 4096
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "input",
+      "endpoint": "cpu",
+      "exposed": true,
+      "id": "compute1_local_data.cpu",
+      "id_width": 4,
+      "interface": "axi_in",
+      "logical_protocol": "axi4",
+      "network": "compute1_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "input",
+      "endpoint": "dma",
+      "exposed": true,
+      "id": "compute1_local_data.dma",
+      "id_width": 4,
+      "interface": "axi_in",
+      "logical_protocol": "axi4",
+      "network": "compute1_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "input",
+      "endpoint": "global_in",
+      "exposed": false,
+      "id": "compute1_local_data.global_in",
+      "id_width": 4,
+      "interface": "axi_in",
+      "logical_protocol": "axi4",
+      "network": "compute1_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "output",
+      "endpoint": "global_out",
+      "exposed": false,
+      "id": "compute1_local_data.global_out",
+      "id_width": 5,
+      "interface": "axi_out",
+      "logical_protocol": "axi4",
+      "network": "compute1_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 268435456,
+          "size": 1048576
+        },
+        {
+          "base": 301989888,
+          "size": 1048576
+        },
+        {
+          "base": 318767104,
+          "size": 1048576
+        },
+        {
+          "base": 4294967296,
+          "size": 1073741824
+        },
+        {
+          "base": 5368709120,
+          "size": 1073741824
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "output",
+      "endpoint": "sram",
+      "exposed": true,
+      "id": "compute1_local_data.sram",
+      "id_width": 5,
+      "interface": "axi_out",
+      "logical_protocol": "axi4",
+      "network": "compute1_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 285212672,
+          "size": 1048576
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "output",
+      "endpoint": "controller_regs",
+      "exposed": true,
+      "id": "ethernet0_local_config.controller_regs",
+      "id_width": 1,
+      "interface": "axi_out",
+      "logical_protocol": "axi4_lite",
+      "network": "ethernet0_local_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 1074069504,
+          "size": 65536
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "input",
+      "endpoint": "global_in",
+      "exposed": false,
+      "id": "ethernet0_local_config.global_in",
+      "id_width": 1,
+      "interface": "axi_in",
+      "logical_protocol": "axi4_lite",
+      "network": "ethernet0_local_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "output",
+      "endpoint": "global_out",
+      "exposed": false,
+      "id": "ethernet0_local_config.global_out",
+      "id_width": 1,
+      "interface": "axi_out",
+      "logical_protocol": "axi4_lite",
+      "network": "ethernet0_local_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 1073741824,
+          "size": 65536
+        },
+        {
+          "base": 1073872896,
+          "size": 4096
+        },
+        {
+          "base": 1073807360,
+          "size": 65536
+        },
+        {
+          "base": 1074003968,
+          "size": 65536
+        },
+        {
+          "base": 1073938432,
+          "size": 4096
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "input",
+      "endpoint": "management",
+      "exposed": true,
+      "id": "ethernet0_local_config.management",
+      "id_width": 1,
+      "interface": "axi_in",
+      "logical_protocol": "axi4_lite",
+      "network": "ethernet0_local_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "input",
+      "endpoint": "global_in",
+      "exposed": false,
+      "id": "ethernet0_local_data.global_in",
+      "id_width": 4,
+      "interface": "axi_in",
+      "logical_protocol": "axi4",
+      "network": "ethernet0_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "output",
+      "endpoint": "global_out",
+      "exposed": false,
+      "id": "ethernet0_local_data.global_out",
+      "id_width": 5,
+      "interface": "axi_out",
+      "logical_protocol": "axi4",
+      "network": "ethernet0_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 268435456,
+          "size": 1048576
+        },
+        {
+          "base": 285212672,
+          "size": 1048576
+        },
+        {
+          "base": 301989888,
+          "size": 1048576
+        },
+        {
+          "base": 4294967296,
+          "size": 1073741824
+        },
+        {
+          "base": 5368709120,
+          "size": 1073741824
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "input",
+      "endpoint": "packet_dma",
+      "exposed": true,
+      "id": "ethernet0_local_data.packet_dma",
+      "id_width": 4,
+      "interface": "axi_in",
+      "logical_protocol": "axi4",
+      "network": "ethernet0_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "output",
+      "endpoint": "sram",
+      "exposed": true,
+      "id": "ethernet0_local_data.sram",
+      "id_width": 5,
+      "interface": "axi_out",
+      "logical_protocol": "axi4",
+      "network": "ethernet0_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 318767104,
+          "size": 1048576
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "input",
+      "endpoint": "compute0",
+      "exposed": false,
+      "id": "global_config.compute0",
+      "id_width": 1,
+      "interface": "axi_in",
+      "logical_protocol": "axi4_lite",
+      "network": "global_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "output",
+      "endpoint": "compute0_regs",
+      "exposed": false,
+      "id": "global_config.compute0_regs",
+      "id_width": 1,
+      "interface": "axi_out",
+      "logical_protocol": "axi4_lite",
+      "network": "global_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 1073741824,
+          "size": 65536
+        },
+        {
+          "base": 1073872896,
+          "size": 4096
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "input",
+      "endpoint": "compute1",
+      "exposed": false,
+      "id": "global_config.compute1",
+      "id_width": 1,
+      "interface": "axi_in",
+      "logical_protocol": "axi4_lite",
+      "network": "global_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "output",
+      "endpoint": "compute1_regs",
+      "exposed": false,
+      "id": "global_config.compute1_regs",
+      "id_width": 1,
+      "interface": "axi_out",
+      "logical_protocol": "axi4_lite",
+      "network": "global_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 1073807360,
+          "size": 65536
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "input",
+      "endpoint": "ethernet0",
+      "exposed": false,
+      "id": "global_config.ethernet0",
+      "id_width": 1,
+      "interface": "axi_in",
+      "logical_protocol": "axi4_lite",
+      "network": "global_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "output",
+      "endpoint": "ethernet0_regs",
+      "exposed": false,
+      "id": "global_config.ethernet0_regs",
+      "id_width": 1,
+      "interface": "axi_out",
+      "logical_protocol": "axi4_lite",
+      "network": "global_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 1074069504,
+          "size": 65536
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "output",
+      "endpoint": "memory0_regs",
+      "exposed": false,
+      "id": "global_config.memory0_regs",
+      "id_width": 1,
+      "interface": "axi_out",
+      "logical_protocol": "axi4_lite",
+      "network": "global_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 1073938432,
+          "size": 4096
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "input",
+      "endpoint": "pcie0",
+      "exposed": false,
+      "id": "global_config.pcie0",
+      "id_width": 1,
+      "interface": "axi_in",
+      "logical_protocol": "axi4_lite",
+      "network": "global_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "output",
+      "endpoint": "pcie0_regs",
+      "exposed": false,
+      "id": "global_config.pcie0_regs",
+      "id_width": 1,
+      "interface": "axi_out",
+      "logical_protocol": "axi4_lite",
+      "network": "global_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 1074003968,
+          "size": 65536
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "input",
+      "endpoint": "compute0",
+      "exposed": false,
+      "id": "global_data.compute0",
+      "id_width": 5,
+      "interface": "axi_in",
+      "logical_protocol": "axi4",
+      "network": "global_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "output",
+      "endpoint": "compute0_sram",
+      "exposed": false,
+      "id": "global_data.compute0_sram",
+      "id_width": 4,
+      "interface": "axi_out",
+      "logical_protocol": "axi4",
+      "network": "global_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 268435456,
+          "size": 1048576
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "input",
+      "endpoint": "compute1",
+      "exposed": false,
+      "id": "global_data.compute1",
+      "id_width": 5,
+      "interface": "axi_in",
+      "logical_protocol": "axi4",
+      "network": "global_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "output",
+      "endpoint": "compute1_sram",
+      "exposed": false,
+      "id": "global_data.compute1_sram",
+      "id_width": 4,
+      "interface": "axi_out",
+      "logical_protocol": "axi4",
+      "network": "global_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 285212672,
+          "size": 1048576
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "input",
+      "endpoint": "ethernet0",
+      "exposed": false,
+      "id": "global_data.ethernet0",
+      "id_width": 5,
+      "interface": "axi_in",
+      "logical_protocol": "axi4",
+      "network": "global_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "output",
+      "endpoint": "ethernet0_sram",
+      "exposed": false,
+      "id": "global_data.ethernet0_sram",
+      "id_width": 4,
+      "interface": "axi_out",
+      "logical_protocol": "axi4",
+      "network": "global_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 318767104,
+          "size": 1048576
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "output",
+      "endpoint": "memory_ingress0",
+      "exposed": false,
+      "id": "global_data.memory_ingress0",
+      "id_width": 4,
+      "interface": "axi_out",
+      "logical_protocol": "axi4",
+      "network": "global_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 4294967296,
+          "size": 1073741824
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "output",
+      "endpoint": "memory_ingress1",
+      "exposed": false,
+      "id": "global_data.memory_ingress1",
+      "id_width": 4,
+      "interface": "axi_out",
+      "logical_protocol": "axi4",
+      "network": "global_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 5368709120,
+          "size": 1073741824
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "input",
+      "endpoint": "pcie0",
+      "exposed": false,
+      "id": "global_data.pcie0",
+      "id_width": 5,
+      "interface": "axi_in",
+      "logical_protocol": "axi4",
+      "network": "global_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "output",
+      "endpoint": "pcie0_sram",
+      "exposed": false,
+      "id": "global_data.pcie0_sram",
+      "id_width": 4,
+      "interface": "axi_out",
+      "logical_protocol": "axi4",
+      "network": "global_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 301989888,
+          "size": 1048576
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "output",
+      "endpoint": "controller_regs",
+      "exposed": true,
+      "id": "memory0_local_config.controller_regs",
+      "id_width": 1,
+      "interface": "axi_out",
+      "logical_protocol": "axi4_lite",
+      "network": "memory0_local_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 1073938432,
+          "size": 4096
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "input",
+      "endpoint": "global_in",
+      "exposed": false,
+      "id": "memory0_local_config.global_in",
+      "id_width": 1,
+      "interface": "axi_in",
+      "logical_protocol": "axi4_lite",
+      "network": "memory0_local_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "input",
+      "endpoint": "memory_ingress0",
+      "exposed": false,
+      "id": "memory0_local_data.memory_ingress0",
+      "id_width": 4,
+      "interface": "axi_in",
+      "logical_protocol": "axi4",
+      "network": "memory0_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "input",
+      "endpoint": "memory_ingress1",
+      "exposed": false,
+      "id": "memory0_local_data.memory_ingress1",
+      "id_width": 4,
+      "interface": "axi_in",
+      "logical_protocol": "axi4",
+      "network": "memory0_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "output",
+      "endpoint": "target_crossbar",
+      "exposed": true,
+      "id": "memory0_local_data.target_crossbar",
+      "id_width": 4,
+      "interface": "axi_out",
+      "logical_protocol": "axi4",
+      "network": "memory0_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 4294967296,
+          "size": 1073741824
+        },
+        {
+          "base": 5368709120,
+          "size": 1073741824
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "output",
+      "endpoint": "controller_regs",
+      "exposed": true,
+      "id": "pcie0_local_config.controller_regs",
+      "id_width": 1,
+      "interface": "axi_out",
+      "logical_protocol": "axi4_lite",
+      "network": "pcie0_local_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 1074003968,
+          "size": 65536
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "input",
+      "endpoint": "global_in",
+      "exposed": false,
+      "id": "pcie0_local_config.global_in",
+      "id_width": 1,
+      "interface": "axi_in",
+      "logical_protocol": "axi4_lite",
+      "network": "pcie0_local_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "output",
+      "endpoint": "global_out",
+      "exposed": false,
+      "id": "pcie0_local_config.global_out",
+      "id_width": 1,
+      "interface": "axi_out",
+      "logical_protocol": "axi4_lite",
+      "network": "pcie0_local_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 1073741824,
+          "size": 65536
+        },
+        {
+          "base": 1073872896,
+          "size": 4096
+        },
+        {
+          "base": 1073807360,
+          "size": 65536
+        },
+        {
+          "base": 1074069504,
+          "size": 65536
+        },
+        {
+          "base": 1073938432,
+          "size": 4096
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 32,
+      "clock": "soc",
+      "data_width": 32,
+      "direction": "input",
+      "endpoint": "management",
+      "exposed": true,
+      "id": "pcie0_local_config.management",
+      "id_width": 1,
+      "interface": "axi_in",
+      "logical_protocol": "axi4_lite",
+      "network": "pcie0_local_config",
+      "plane": "config",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "input",
+      "endpoint": "global_in",
+      "exposed": false,
+      "id": "pcie0_local_data.global_in",
+      "id_width": 4,
+      "interface": "axi_in",
+      "logical_protocol": "axi4",
+      "network": "pcie0_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "output",
+      "endpoint": "global_out",
+      "exposed": false,
+      "id": "pcie0_local_data.global_out",
+      "id_width": 5,
+      "interface": "axi_out",
+      "logical_protocol": "axi4",
+      "network": "pcie0_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 268435456,
+          "size": 1048576
+        },
+        {
+          "base": 285212672,
+          "size": 1048576
+        },
+        {
+          "base": 318767104,
+          "size": 1048576
+        },
+        {
+          "base": 4294967296,
+          "size": 1073741824
+        },
+        {
+          "base": 5368709120,
+          "size": 1073741824
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "input",
+      "endpoint": "host",
+      "exposed": true,
+      "id": "pcie0_local_data.host",
+      "id_width": 4,
+      "interface": "axi_in",
+      "logical_protocol": "axi4",
+      "network": "pcie0_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [],
+      "reset": "soc",
+      "role": "target",
+      "user_width": 1
+    },
+    {
+      "addr_width": 64,
+      "clock": "soc",
+      "data_width": 64,
+      "direction": "output",
+      "endpoint": "sram",
+      "exposed": true,
+      "id": "pcie0_local_data.sram",
+      "id_width": 5,
+      "interface": "axi_out",
+      "logical_protocol": "axi4",
+      "network": "pcie0_local_data",
+      "plane": "data",
+      "protocol": "axi4",
+      "regions": [
+        {
+          "base": 301989888,
+          "size": 1048576
+        }
+      ],
+      "reset": "soc",
+      "role": "initiator",
+      "user_width": 1
+    }
+  ],
+  "noc_profiles": {
+    "compute0_local_config": {
+      "config": {
+        "connections": [
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              0
+            ],
+            "src": "cpu"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              0
+            ],
+            "src": "global_in"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              2,
+              0
+            ],
+            "src": "dma_regs"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              1
+            ],
+            "src": "reset_ctrl"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              1
+            ],
+            "src": "global_out"
+          }
+        ],
+        "description": "Xezim compute0_local_config: independent config FlooNoC from SoC config",
+        "endpoints": [
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "cpu"
+          },
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "global_in"
+          },
+          {
+            "addr_range": {
+              "base": 1073741824,
+              "size": 65536
+            },
+            "name": "dma_regs",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          },
+          {
+            "addr_range": {
+              "base": 1073872896,
+              "size": 4096
+            },
+            "name": "reset_ctrl",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          },
+          {
+            "addr_range": [
+              {
+                "base": 1073807360,
+                "size": 65536
+              },
+              {
+                "base": 1074003968,
+                "size": 65536
+              },
+              {
+                "base": 1074069504,
+                "size": 65536
+              },
+              {
+                "base": 1073938432,
+                "size": 4096
+              }
+            ],
+            "name": "global_out",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          }
+        ],
+        "name": "xezim_compute0_local_config",
+        "network_type": "axi",
+        "protocols": [
+          {
+            "addr_width": 32,
+            "data_width": 32,
+            "id_width": 1,
+            "name": "axi_in",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          },
+          {
+            "addr_width": 32,
+            "data_width": 32,
+            "id_width": 1,
+            "name": "axi_out",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          }
+        ],
+        "routers": [
+          {
+            "array": [
+              3,
+              2
+            ],
+            "degree": 5,
+            "name": "router"
+          }
+        ],
+        "routing": {
+          "route_algo": "XY",
+          "use_id_table": true
+        }
+      },
+      "family": "local_config",
+      "native_parameters": {
+        "AtopSupport": false,
+        "BRoBSize": 2,
+        "BRoBType": "NoRoB",
+        "MaxAtomicTxns": 0,
+        "MaxTxns": 2,
+        "MaxTxnsPerId": 3,
+        "MaxUniqueIds": 2,
+        "RRoBSize": 2,
+        "RRoBType": "NoRoB"
+      },
+      "path": "compute0/local_config",
+      "plane": "config"
+    },
+    "compute0_local_data": {
+      "config": {
+        "connections": [
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              0
+            ],
+            "src": "cpu"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              0
+            ],
+            "src": "dma"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              2,
+              0
+            ],
+            "src": "global_in"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              1
+            ],
+            "src": "sram"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              1
+            ],
+            "src": "global_out"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              2,
+              1
+            ],
+            "src": "boot_rom"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              2
+            ],
+            "src": "boot_flash"
+          }
+        ],
+        "description": "Xezim compute0_local_data: independent data FlooNoC from SoC config",
+        "endpoints": [
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "cpu"
+          },
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "dma"
+          },
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "global_in"
+          },
+          {
+            "addr_range": {
+              "base": 268435456,
+              "size": 1048576
+            },
+            "name": "sram",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          },
+          {
+            "addr_range": [
+              {
+                "base": 285212672,
+                "size": 1048576
+              },
+              {
+                "base": 301989888,
+                "size": 1048576
+              },
+              {
+                "base": 318767104,
+                "size": 1048576
+              },
+              {
+                "base": 4294967296,
+                "size": 1073741824
+              },
+              {
+                "base": 5368709120,
+                "size": 1073741824
+              }
+            ],
+            "name": "global_out",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          },
+          {
+            "addr_range": {
+              "base": 0,
+              "size": 4096
+            },
+            "name": "boot_rom",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          },
+          {
+            "addr_range": {
+              "base": 536870912,
+              "size": 65536
+            },
+            "name": "boot_flash",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          }
+        ],
+        "name": "xezim_compute0_local_data",
+        "network_type": "axi",
+        "protocols": [
+          {
+            "addr_width": 64,
+            "data_width": 64,
+            "id_width": 4,
+            "name": "axi_in",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          },
+          {
+            "addr_width": 64,
+            "data_width": 64,
+            "id_width": 5,
+            "name": "axi_out",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          }
+        ],
+        "routers": [
+          {
+            "array": [
+              3,
+              3
+            ],
+            "degree": 5,
+            "name": "router"
+          }
+        ],
+        "routing": {
+          "route_algo": "XY",
+          "use_id_table": true
+        }
+      },
+      "family": "local_data",
+      "native_parameters": {
+        "AtopSupport": false,
+        "BRoBSize": 8,
+        "BRoBType": "NoRoB",
+        "MaxAtomicTxns": 0,
+        "MaxTxns": 8,
+        "MaxTxnsPerId": 9,
+        "MaxUniqueIds": 4,
+        "RRoBSize": 8,
+        "RRoBType": "NoRoB"
+      },
+      "path": "compute0/local_data",
+      "plane": "data"
+    },
+    "compute1_local_config": {
+      "config": {
+        "connections": [
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              0
+            ],
+            "src": "cpu"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              0
+            ],
+            "src": "global_in"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              1
+            ],
+            "src": "dma_regs"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              1
+            ],
+            "src": "global_out"
+          }
+        ],
+        "description": "Xezim compute1_local_config: independent config FlooNoC from SoC config",
+        "endpoints": [
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "cpu"
+          },
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "global_in"
+          },
+          {
+            "addr_range": {
+              "base": 1073807360,
+              "size": 65536
+            },
+            "name": "dma_regs",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          },
+          {
+            "addr_range": [
+              {
+                "base": 1073741824,
+                "size": 65536
+              },
+              {
+                "base": 1073872896,
+                "size": 4096
+              },
+              {
+                "base": 1074003968,
+                "size": 65536
+              },
+              {
+                "base": 1074069504,
+                "size": 65536
+              },
+              {
+                "base": 1073938432,
+                "size": 4096
+              }
+            ],
+            "name": "global_out",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          }
+        ],
+        "name": "xezim_compute1_local_config",
+        "network_type": "axi",
+        "protocols": [
+          {
+            "addr_width": 32,
+            "data_width": 32,
+            "id_width": 1,
+            "name": "axi_in",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          },
+          {
+            "addr_width": 32,
+            "data_width": 32,
+            "id_width": 1,
+            "name": "axi_out",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          }
+        ],
+        "routers": [
+          {
+            "array": [
+              2,
+              2
+            ],
+            "degree": 5,
+            "name": "router"
+          }
+        ],
+        "routing": {
+          "route_algo": "XY",
+          "use_id_table": true
+        }
+      },
+      "family": "local_config",
+      "native_parameters": {
+        "AtopSupport": false,
+        "BRoBSize": 2,
+        "BRoBType": "NoRoB",
+        "MaxAtomicTxns": 0,
+        "MaxTxns": 2,
+        "MaxTxnsPerId": 3,
+        "MaxUniqueIds": 2,
+        "RRoBSize": 2,
+        "RRoBType": "NoRoB"
+      },
+      "path": "compute1/local_config",
+      "plane": "config"
+    },
+    "compute1_local_data": {
+      "config": {
+        "connections": [
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              0
+            ],
+            "src": "cpu"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              0
+            ],
+            "src": "dma"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              2,
+              0
+            ],
+            "src": "global_in"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              1
+            ],
+            "src": "sram"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              1
+            ],
+            "src": "global_out"
+          }
+        ],
+        "description": "Xezim compute1_local_data: independent data FlooNoC from SoC config",
+        "endpoints": [
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "cpu"
+          },
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "dma"
+          },
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "global_in"
+          },
+          {
+            "addr_range": {
+              "base": 285212672,
+              "size": 1048576
+            },
+            "name": "sram",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          },
+          {
+            "addr_range": [
+              {
+                "base": 268435456,
+                "size": 1048576
+              },
+              {
+                "base": 301989888,
+                "size": 1048576
+              },
+              {
+                "base": 318767104,
+                "size": 1048576
+              },
+              {
+                "base": 4294967296,
+                "size": 1073741824
+              },
+              {
+                "base": 5368709120,
+                "size": 1073741824
+              }
+            ],
+            "name": "global_out",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          }
+        ],
+        "name": "xezim_compute1_local_data",
+        "network_type": "axi",
+        "protocols": [
+          {
+            "addr_width": 64,
+            "data_width": 64,
+            "id_width": 4,
+            "name": "axi_in",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          },
+          {
+            "addr_width": 64,
+            "data_width": 64,
+            "id_width": 5,
+            "name": "axi_out",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          }
+        ],
+        "routers": [
+          {
+            "array": [
+              3,
+              2
+            ],
+            "degree": 5,
+            "name": "router"
+          }
+        ],
+        "routing": {
+          "route_algo": "XY",
+          "use_id_table": true
+        }
+      },
+      "family": "local_data",
+      "native_parameters": {
+        "AtopSupport": false,
+        "BRoBSize": 8,
+        "BRoBType": "NoRoB",
+        "MaxAtomicTxns": 0,
+        "MaxTxns": 8,
+        "MaxTxnsPerId": 9,
+        "MaxUniqueIds": 4,
+        "RRoBSize": 8,
+        "RRoBType": "NoRoB"
+      },
+      "path": "compute1/local_data",
+      "plane": "data"
+    },
+    "ethernet0_local_config": {
+      "config": {
+        "connections": [
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              0
+            ],
+            "src": "management"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              0
+            ],
+            "src": "global_in"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              1
+            ],
+            "src": "controller_regs"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              1
+            ],
+            "src": "global_out"
+          }
+        ],
+        "description": "Xezim ethernet0_local_config: independent config FlooNoC from SoC config",
+        "endpoints": [
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "management"
+          },
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "global_in"
+          },
+          {
+            "addr_range": {
+              "base": 1074069504,
+              "size": 65536
+            },
+            "name": "controller_regs",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          },
+          {
+            "addr_range": [
+              {
+                "base": 1073741824,
+                "size": 65536
+              },
+              {
+                "base": 1073872896,
+                "size": 4096
+              },
+              {
+                "base": 1073807360,
+                "size": 65536
+              },
+              {
+                "base": 1074003968,
+                "size": 65536
+              },
+              {
+                "base": 1073938432,
+                "size": 4096
+              }
+            ],
+            "name": "global_out",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          }
+        ],
+        "name": "xezim_ethernet0_local_config",
+        "network_type": "axi",
+        "protocols": [
+          {
+            "addr_width": 32,
+            "data_width": 32,
+            "id_width": 1,
+            "name": "axi_in",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          },
+          {
+            "addr_width": 32,
+            "data_width": 32,
+            "id_width": 1,
+            "name": "axi_out",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          }
+        ],
+        "routers": [
+          {
+            "array": [
+              2,
+              2
+            ],
+            "degree": 5,
+            "name": "router"
+          }
+        ],
+        "routing": {
+          "route_algo": "XY",
+          "use_id_table": true
+        }
+      },
+      "family": "local_config",
+      "native_parameters": {
+        "AtopSupport": false,
+        "BRoBSize": 2,
+        "BRoBType": "NoRoB",
+        "MaxAtomicTxns": 0,
+        "MaxTxns": 2,
+        "MaxTxnsPerId": 3,
+        "MaxUniqueIds": 2,
+        "RRoBSize": 2,
+        "RRoBType": "NoRoB"
+      },
+      "path": "ethernet0/local_config",
+      "plane": "config"
+    },
+    "ethernet0_local_data": {
+      "config": {
+        "connections": [
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              0
+            ],
+            "src": "packet_dma"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              0
+            ],
+            "src": "global_in"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              1
+            ],
+            "src": "sram"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              1
+            ],
+            "src": "global_out"
+          }
+        ],
+        "description": "Xezim ethernet0_local_data: independent data FlooNoC from SoC config",
+        "endpoints": [
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "packet_dma"
+          },
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "global_in"
+          },
+          {
+            "addr_range": {
+              "base": 318767104,
+              "size": 1048576
+            },
+            "name": "sram",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          },
+          {
+            "addr_range": [
+              {
+                "base": 268435456,
+                "size": 1048576
+              },
+              {
+                "base": 285212672,
+                "size": 1048576
+              },
+              {
+                "base": 301989888,
+                "size": 1048576
+              },
+              {
+                "base": 4294967296,
+                "size": 1073741824
+              },
+              {
+                "base": 5368709120,
+                "size": 1073741824
+              }
+            ],
+            "name": "global_out",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          }
+        ],
+        "name": "xezim_ethernet0_local_data",
+        "network_type": "axi",
+        "protocols": [
+          {
+            "addr_width": 64,
+            "data_width": 64,
+            "id_width": 4,
+            "name": "axi_in",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          },
+          {
+            "addr_width": 64,
+            "data_width": 64,
+            "id_width": 5,
+            "name": "axi_out",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          }
+        ],
+        "routers": [
+          {
+            "array": [
+              2,
+              2
+            ],
+            "degree": 5,
+            "name": "router"
+          }
+        ],
+        "routing": {
+          "route_algo": "XY",
+          "use_id_table": true
+        }
+      },
+      "family": "local_data",
+      "native_parameters": {
+        "AtopSupport": false,
+        "BRoBSize": 8,
+        "BRoBType": "NoRoB",
+        "MaxAtomicTxns": 0,
+        "MaxTxns": 8,
+        "MaxTxnsPerId": 9,
+        "MaxUniqueIds": 4,
+        "RRoBSize": 8,
+        "RRoBType": "NoRoB"
+      },
+      "path": "ethernet0/local_data",
+      "plane": "data"
+    },
+    "global_config": {
+      "config": {
+        "connections": [
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              0
+            ],
+            "src": "compute0"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              0
+            ],
+            "src": "compute1"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              2,
+              0
+            ],
+            "src": "pcie0"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              1
+            ],
+            "src": "ethernet0"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              1
+            ],
+            "src": "compute0_regs"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              2,
+              1
+            ],
+            "src": "compute1_regs"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              2
+            ],
+            "src": "pcie0_regs"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              2
+            ],
+            "src": "ethernet0_regs"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              2,
+              2
+            ],
+            "src": "memory0_regs"
+          }
+        ],
+        "description": "Xezim global_config: independent config FlooNoC from SoC config",
+        "endpoints": [
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "compute0"
+          },
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "compute1"
+          },
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "pcie0"
+          },
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "ethernet0"
+          },
+          {
+            "addr_range": [
+              {
+                "base": 1073741824,
+                "size": 65536
+              },
+              {
+                "base": 1073872896,
+                "size": 4096
+              }
+            ],
+            "name": "compute0_regs",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          },
+          {
+            "addr_range": {
+              "base": 1073807360,
+              "size": 65536
+            },
+            "name": "compute1_regs",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          },
+          {
+            "addr_range": {
+              "base": 1074003968,
+              "size": 65536
+            },
+            "name": "pcie0_regs",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          },
+          {
+            "addr_range": {
+              "base": 1074069504,
+              "size": 65536
+            },
+            "name": "ethernet0_regs",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          },
+          {
+            "addr_range": {
+              "base": 1073938432,
+              "size": 4096
+            },
+            "name": "memory0_regs",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          }
+        ],
+        "name": "xezim_global_config",
+        "network_type": "axi",
+        "protocols": [
+          {
+            "addr_width": 32,
+            "data_width": 32,
+            "id_width": 1,
+            "name": "axi_in",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          },
+          {
+            "addr_width": 32,
+            "data_width": 32,
+            "id_width": 1,
+            "name": "axi_out",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          }
+        ],
+        "routers": [
+          {
+            "array": [
+              3,
+              3
+            ],
+            "degree": 5,
+            "name": "router"
+          }
+        ],
+        "routing": {
+          "route_algo": "XY",
+          "use_id_table": true
+        }
+      },
+      "family": "global_config",
+      "native_parameters": {
+        "AtopSupport": false,
+        "BRoBSize": 2,
+        "BRoBType": "NoRoB",
+        "MaxAtomicTxns": 0,
+        "MaxTxns": 2,
+        "MaxTxnsPerId": 3,
+        "MaxUniqueIds": 2,
+        "RRoBSize": 2,
+        "RRoBType": "NoRoB"
+      },
+      "path": "global_config",
+      "plane": "config"
+    },
+    "global_data": {
+      "config": {
+        "connections": [
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              0
+            ],
+            "src": "compute0"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              0
+            ],
+            "src": "compute1"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              2,
+              0
+            ],
+            "src": "pcie0"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              3,
+              0
+            ],
+            "src": "ethernet0"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              1
+            ],
+            "src": "compute0_sram"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              1
+            ],
+            "src": "compute1_sram"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              2,
+              1
+            ],
+            "src": "pcie0_sram"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              3,
+              1
+            ],
+            "src": "ethernet0_sram"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              2
+            ],
+            "src": "memory_ingress0"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              2
+            ],
+            "src": "memory_ingress1"
+          }
+        ],
+        "description": "Xezim global_data: independent data FlooNoC from SoC config",
+        "endpoints": [
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "compute0"
+          },
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "compute1"
+          },
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "pcie0"
+          },
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "ethernet0"
+          },
+          {
+            "addr_range": {
+              "base": 268435456,
+              "size": 1048576
+            },
+            "name": "compute0_sram",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          },
+          {
+            "addr_range": {
+              "base": 285212672,
+              "size": 1048576
+            },
+            "name": "compute1_sram",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          },
+          {
+            "addr_range": {
+              "base": 301989888,
+              "size": 1048576
+            },
+            "name": "pcie0_sram",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          },
+          {
+            "addr_range": {
+              "base": 318767104,
+              "size": 1048576
+            },
+            "name": "ethernet0_sram",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          },
+          {
+            "addr_range": {
+              "base": 4294967296,
+              "size": 1073741824
+            },
+            "name": "memory_ingress0",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          },
+          {
+            "addr_range": {
+              "base": 5368709120,
+              "size": 1073741824
+            },
+            "name": "memory_ingress1",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          }
+        ],
+        "name": "xezim_global_data",
+        "network_type": "axi",
+        "protocols": [
+          {
+            "addr_width": 64,
+            "data_width": 64,
+            "id_width": 5,
+            "name": "axi_in",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          },
+          {
+            "addr_width": 64,
+            "data_width": 64,
+            "id_width": 4,
+            "name": "axi_out",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          }
+        ],
+        "routers": [
+          {
+            "array": [
+              4,
+              3
+            ],
+            "degree": 5,
+            "name": "router"
+          }
+        ],
+        "routing": {
+          "route_algo": "XY",
+          "use_id_table": true
+        }
+      },
+      "family": "global_data",
+      "native_parameters": {
+        "AtopSupport": false,
+        "BRoBSize": 8,
+        "BRoBType": "NoRoB",
+        "MaxAtomicTxns": 0,
+        "MaxTxns": 8,
+        "MaxTxnsPerId": 9,
+        "MaxUniqueIds": 4,
+        "RRoBSize": 8,
+        "RRoBType": "NoRoB"
+      },
+      "path": "global_data",
+      "plane": "data"
+    },
+    "memory0_local_config": {
+      "config": {
+        "connections": [
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              0
+            ],
+            "src": "global_in"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              0
+            ],
+            "src": "controller_regs"
+          }
+        ],
+        "description": "Xezim memory0_local_config: independent config FlooNoC from SoC config",
+        "endpoints": [
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "global_in"
+          },
+          {
+            "addr_range": {
+              "base": 1073938432,
+              "size": 4096
+            },
+            "name": "controller_regs",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          }
+        ],
+        "name": "xezim_memory0_local_config",
+        "network_type": "axi",
+        "protocols": [
+          {
+            "addr_width": 32,
+            "data_width": 32,
+            "id_width": 1,
+            "name": "axi_in",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          },
+          {
+            "addr_width": 32,
+            "data_width": 32,
+            "id_width": 1,
+            "name": "axi_out",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          }
+        ],
+        "routers": [
+          {
+            "array": [
+              2,
+              1
+            ],
+            "degree": 5,
+            "name": "router"
+          }
+        ],
+        "routing": {
+          "route_algo": "XY",
+          "use_id_table": true
+        }
+      },
+      "family": "local_config",
+      "native_parameters": {
+        "AtopSupport": false,
+        "BRoBSize": 2,
+        "BRoBType": "NoRoB",
+        "MaxAtomicTxns": 0,
+        "MaxTxns": 2,
+        "MaxTxnsPerId": 3,
+        "MaxUniqueIds": 2,
+        "RRoBSize": 2,
+        "RRoBType": "NoRoB"
+      },
+      "path": "memory0/local_config",
+      "plane": "config"
+    },
+    "memory0_local_data": {
+      "config": {
+        "connections": [
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              0
+            ],
+            "src": "memory_ingress0"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              0
+            ],
+            "src": "memory_ingress1"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              1
+            ],
+            "src": "target_crossbar"
+          }
+        ],
+        "description": "Xezim memory0_local_data: independent data FlooNoC from SoC config",
+        "endpoints": [
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "memory_ingress0"
+          },
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "memory_ingress1"
+          },
+          {
+            "addr_range": [
+              {
+                "base": 4294967296,
+                "size": 1073741824
+              },
+              {
+                "base": 5368709120,
+                "size": 1073741824
+              }
+            ],
+            "name": "target_crossbar",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          }
+        ],
+        "name": "xezim_memory0_local_data",
+        "network_type": "axi",
+        "protocols": [
+          {
+            "addr_width": 64,
+            "data_width": 64,
+            "id_width": 4,
+            "name": "axi_in",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          },
+          {
+            "addr_width": 64,
+            "data_width": 64,
+            "id_width": 4,
+            "name": "axi_out",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          }
+        ],
+        "routers": [
+          {
+            "array": [
+              2,
+              2
+            ],
+            "degree": 5,
+            "name": "router"
+          }
+        ],
+        "routing": {
+          "route_algo": "XY",
+          "use_id_table": true
+        }
+      },
+      "family": "memory_local_data",
+      "native_parameters": {
+        "AtopSupport": false,
+        "BRoBSize": 8,
+        "BRoBType": "NoRoB",
+        "MaxAtomicTxns": 0,
+        "MaxTxns": 8,
+        "MaxTxnsPerId": 9,
+        "MaxUniqueIds": 4,
+        "RRoBSize": 8,
+        "RRoBType": "NoRoB"
+      },
+      "path": "memory0/local_data",
+      "plane": "data"
+    },
+    "pcie0_local_config": {
+      "config": {
+        "connections": [
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              0
+            ],
+            "src": "management"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              0
+            ],
+            "src": "global_in"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              1
+            ],
+            "src": "controller_regs"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              1
+            ],
+            "src": "global_out"
+          }
+        ],
+        "description": "Xezim pcie0_local_config: independent config FlooNoC from SoC config",
+        "endpoints": [
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "management"
+          },
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "global_in"
+          },
+          {
+            "addr_range": {
+              "base": 1074003968,
+              "size": 65536
+            },
+            "name": "controller_regs",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          },
+          {
+            "addr_range": [
+              {
+                "base": 1073741824,
+                "size": 65536
+              },
+              {
+                "base": 1073872896,
+                "size": 4096
+              },
+              {
+                "base": 1073807360,
+                "size": 65536
+              },
+              {
+                "base": 1074069504,
+                "size": 65536
+              },
+              {
+                "base": 1073938432,
+                "size": 4096
+              }
+            ],
+            "name": "global_out",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          }
+        ],
+        "name": "xezim_pcie0_local_config",
+        "network_type": "axi",
+        "protocols": [
+          {
+            "addr_width": 32,
+            "data_width": 32,
+            "id_width": 1,
+            "name": "axi_in",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          },
+          {
+            "addr_width": 32,
+            "data_width": 32,
+            "id_width": 1,
+            "name": "axi_out",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          }
+        ],
+        "routers": [
+          {
+            "array": [
+              2,
+              2
+            ],
+            "degree": 5,
+            "name": "router"
+          }
+        ],
+        "routing": {
+          "route_algo": "XY",
+          "use_id_table": true
+        }
+      },
+      "family": "local_config",
+      "native_parameters": {
+        "AtopSupport": false,
+        "BRoBSize": 2,
+        "BRoBType": "NoRoB",
+        "MaxAtomicTxns": 0,
+        "MaxTxns": 2,
+        "MaxTxnsPerId": 3,
+        "MaxUniqueIds": 2,
+        "RRoBSize": 2,
+        "RRoBType": "NoRoB"
+      },
+      "path": "pcie0/local_config",
+      "plane": "config"
+    },
+    "pcie0_local_data": {
+      "config": {
+        "connections": [
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              0
+            ],
+            "src": "host"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              0
+            ],
+            "src": "global_in"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              0,
+              1
+            ],
+            "src": "sram"
+          },
+          {
+            "dst": "router",
+            "dst_dir": "Eject",
+            "dst_idx": [
+              1,
+              1
+            ],
+            "src": "global_out"
+          }
+        ],
+        "description": "Xezim pcie0_local_data: independent data FlooNoC from SoC config",
+        "endpoints": [
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "host"
+          },
+          {
+            "mgr_port_protocol": [
+              "axi_in"
+            ],
+            "name": "global_in"
+          },
+          {
+            "addr_range": {
+              "base": 301989888,
+              "size": 1048576
+            },
+            "name": "sram",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          },
+          {
+            "addr_range": [
+              {
+                "base": 268435456,
+                "size": 1048576
+              },
+              {
+                "base": 285212672,
+                "size": 1048576
+              },
+              {
+                "base": 318767104,
+                "size": 1048576
+              },
+              {
+                "base": 4294967296,
+                "size": 1073741824
+              },
+              {
+                "base": 5368709120,
+                "size": 1073741824
+              }
+            ],
+            "name": "global_out",
+            "sbr_port_protocol": [
+              "axi_out"
+            ]
+          }
+        ],
+        "name": "xezim_pcie0_local_data",
+        "network_type": "axi",
+        "protocols": [
+          {
+            "addr_width": 64,
+            "data_width": 64,
+            "id_width": 4,
+            "name": "axi_in",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          },
+          {
+            "addr_width": 64,
+            "data_width": 64,
+            "id_width": 5,
+            "name": "axi_out",
+            "protocol": "AXI4",
+            "type": "narrow",
+            "type_prefix": null,
+            "user_width": 1
+          }
+        ],
+        "routers": [
+          {
+            "array": [
+              2,
+              2
+            ],
+            "degree": 5,
+            "name": "router"
+          }
+        ],
+        "routing": {
+          "route_algo": "XY",
+          "use_id_table": true
+        }
+      },
+      "family": "local_data",
+      "native_parameters": {
+        "AtopSupport": false,
+        "BRoBSize": 8,
+        "BRoBType": "NoRoB",
+        "MaxAtomicTxns": 0,
+        "MaxTxns": 8,
+        "MaxTxnsPerId": 9,
+        "MaxUniqueIds": 4,
+        "RRoBSize": 8,
+        "RRoBType": "NoRoB"
+      },
+      "path": "pcie0/local_data",
+      "plane": "data"
+    }
+  },
+  "noc_routes": {
+    "compute0_local_config.cpu": [
+      {
+        "access": "read_write",
+        "base": 1073741824,
+        "destination": "s_compute0_local_config_dma_regs",
+        "networks": [
+          "compute0_local_config"
+        ],
+        "size": 65536
+      },
+      {
+        "access": "read_write",
+        "base": 1073807360,
+        "destination": "s_compute1_local_config_dma_regs",
+        "networks": [
+          "compute0_local_config",
+          "global_config",
+          "compute1_local_config"
+        ],
+        "size": 65536
+      },
+      {
+        "access": "read_write",
+        "base": 1073872896,
+        "destination": "s_compute0_local_config_reset_ctrl",
+        "networks": [
+          "compute0_local_config"
+        ],
+        "size": 4096
+      },
+      {
+        "access": "read_write",
+        "base": 1073938432,
+        "destination": "s_memory0_local_config_controller_regs",
+        "networks": [
+          "compute0_local_config",
+          "global_config",
+          "memory0_local_config"
+        ],
+        "size": 4096
+      },
+      {
+        "access": "read_write",
+        "base": 1074003968,
+        "destination": "s_pcie0_local_config_controller_regs",
+        "networks": [
+          "compute0_local_config",
+          "global_config",
+          "pcie0_local_config"
+        ],
+        "size": 65536
+      },
+      {
+        "access": "read_write",
+        "base": 1074069504,
+        "destination": "s_ethernet0_local_config_controller_regs",
+        "networks": [
+          "compute0_local_config",
+          "global_config",
+          "ethernet0_local_config"
+        ],
+        "size": 65536
+      }
+    ],
+    "compute0_local_data.cpu": [
+      {
+        "access": "read",
+        "base": 0,
+        "destination": "s_compute0_local_data_boot_rom",
+        "networks": [
+          "compute0_local_data"
+        ],
+        "size": 4096
+      },
+      {
+        "access": "read_write",
+        "base": 268435456,
+        "destination": "s_compute0_local_data_sram",
+        "networks": [
+          "compute0_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read_write",
+        "base": 285212672,
+        "destination": "s_compute1_local_data_sram",
+        "networks": [
+          "compute0_local_data",
+          "global_data",
+          "compute1_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read_write",
+        "base": 301989888,
+        "destination": "s_pcie0_local_data_sram",
+        "networks": [
+          "compute0_local_data",
+          "global_data",
+          "pcie0_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read_write",
+        "base": 318767104,
+        "destination": "s_ethernet0_local_data_sram",
+        "networks": [
+          "compute0_local_data",
+          "global_data",
+          "ethernet0_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read",
+        "base": 536870912,
+        "destination": "s_compute0_local_data_boot_flash",
+        "networks": [
+          "compute0_local_data"
+        ],
+        "size": 65536
+      },
+      {
+        "access": "read_write",
+        "base": 4294967296,
+        "destination": "s_memory0_local_data_target_crossbar",
+        "networks": [
+          "compute0_local_data",
+          "global_data",
+          "memory0_local_data"
+        ],
+        "size": 1073741824
+      },
+      {
+        "access": "read_write",
+        "base": 5368709120,
+        "destination": "s_memory0_local_data_target_crossbar",
+        "networks": [
+          "compute0_local_data",
+          "global_data",
+          "memory0_local_data"
+        ],
+        "size": 1073741824
+      }
+    ],
+    "compute0_local_data.dma": [
+      {
+        "access": "read",
+        "base": 0,
+        "destination": "s_compute0_local_data_boot_rom",
+        "networks": [
+          "compute0_local_data"
+        ],
+        "size": 4096
+      },
+      {
+        "access": "read_write",
+        "base": 268435456,
+        "destination": "s_compute0_local_data_sram",
+        "networks": [
+          "compute0_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read_write",
+        "base": 285212672,
+        "destination": "s_compute1_local_data_sram",
+        "networks": [
+          "compute0_local_data",
+          "global_data",
+          "compute1_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read_write",
+        "base": 301989888,
+        "destination": "s_pcie0_local_data_sram",
+        "networks": [
+          "compute0_local_data",
+          "global_data",
+          "pcie0_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read_write",
+        "base": 318767104,
+        "destination": "s_ethernet0_local_data_sram",
+        "networks": [
+          "compute0_local_data",
+          "global_data",
+          "ethernet0_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read",
+        "base": 536870912,
+        "destination": "s_compute0_local_data_boot_flash",
+        "networks": [
+          "compute0_local_data"
+        ],
+        "size": 65536
+      },
+      {
+        "access": "read_write",
+        "base": 4294967296,
+        "destination": "s_memory0_local_data_target_crossbar",
+        "networks": [
+          "compute0_local_data",
+          "global_data",
+          "memory0_local_data"
+        ],
+        "size": 1073741824
+      },
+      {
+        "access": "read_write",
+        "base": 5368709120,
+        "destination": "s_memory0_local_data_target_crossbar",
+        "networks": [
+          "compute0_local_data",
+          "global_data",
+          "memory0_local_data"
+        ],
+        "size": 1073741824
+      }
+    ],
+    "compute1_local_config.cpu": [
+      {
+        "access": "read_write",
+        "base": 1073741824,
+        "destination": "s_compute0_local_config_dma_regs",
+        "networks": [
+          "compute1_local_config",
+          "global_config",
+          "compute0_local_config"
+        ],
+        "size": 65536
+      },
+      {
+        "access": "read_write",
+        "base": 1073807360,
+        "destination": "s_compute1_local_config_dma_regs",
+        "networks": [
+          "compute1_local_config"
+        ],
+        "size": 65536
+      },
+      {
+        "access": "read_write",
+        "base": 1073872896,
+        "destination": "s_compute0_local_config_reset_ctrl",
+        "networks": [
+          "compute1_local_config",
+          "global_config",
+          "compute0_local_config"
+        ],
+        "size": 4096
+      },
+      {
+        "access": "read_write",
+        "base": 1073938432,
+        "destination": "s_memory0_local_config_controller_regs",
+        "networks": [
+          "compute1_local_config",
+          "global_config",
+          "memory0_local_config"
+        ],
+        "size": 4096
+      },
+      {
+        "access": "read_write",
+        "base": 1074003968,
+        "destination": "s_pcie0_local_config_controller_regs",
+        "networks": [
+          "compute1_local_config",
+          "global_config",
+          "pcie0_local_config"
+        ],
+        "size": 65536
+      },
+      {
+        "access": "read_write",
+        "base": 1074069504,
+        "destination": "s_ethernet0_local_config_controller_regs",
+        "networks": [
+          "compute1_local_config",
+          "global_config",
+          "ethernet0_local_config"
+        ],
+        "size": 65536
+      }
+    ],
+    "compute1_local_data.cpu": [
+      {
+        "access": "read_write",
+        "base": 268435456,
+        "destination": "s_compute0_local_data_sram",
+        "networks": [
+          "compute1_local_data",
+          "global_data",
+          "compute0_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read_write",
+        "base": 285212672,
+        "destination": "s_compute1_local_data_sram",
+        "networks": [
+          "compute1_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read_write",
+        "base": 301989888,
+        "destination": "s_pcie0_local_data_sram",
+        "networks": [
+          "compute1_local_data",
+          "global_data",
+          "pcie0_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read_write",
+        "base": 318767104,
+        "destination": "s_ethernet0_local_data_sram",
+        "networks": [
+          "compute1_local_data",
+          "global_data",
+          "ethernet0_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read_write",
+        "base": 4294967296,
+        "destination": "s_memory0_local_data_target_crossbar",
+        "networks": [
+          "compute1_local_data",
+          "global_data",
+          "memory0_local_data"
+        ],
+        "size": 1073741824
+      },
+      {
+        "access": "read_write",
+        "base": 5368709120,
+        "destination": "s_memory0_local_data_target_crossbar",
+        "networks": [
+          "compute1_local_data",
+          "global_data",
+          "memory0_local_data"
+        ],
+        "size": 1073741824
+      }
+    ],
+    "compute1_local_data.dma": [
+      {
+        "access": "read_write",
+        "base": 268435456,
+        "destination": "s_compute0_local_data_sram",
+        "networks": [
+          "compute1_local_data",
+          "global_data",
+          "compute0_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read_write",
+        "base": 285212672,
+        "destination": "s_compute1_local_data_sram",
+        "networks": [
+          "compute1_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read_write",
+        "base": 301989888,
+        "destination": "s_pcie0_local_data_sram",
+        "networks": [
+          "compute1_local_data",
+          "global_data",
+          "pcie0_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read_write",
+        "base": 318767104,
+        "destination": "s_ethernet0_local_data_sram",
+        "networks": [
+          "compute1_local_data",
+          "global_data",
+          "ethernet0_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read_write",
+        "base": 4294967296,
+        "destination": "s_memory0_local_data_target_crossbar",
+        "networks": [
+          "compute1_local_data",
+          "global_data",
+          "memory0_local_data"
+        ],
+        "size": 1073741824
+      },
+      {
+        "access": "read_write",
+        "base": 5368709120,
+        "destination": "s_memory0_local_data_target_crossbar",
+        "networks": [
+          "compute1_local_data",
+          "global_data",
+          "memory0_local_data"
+        ],
+        "size": 1073741824
+      }
+    ],
+    "ethernet0_local_config.management": [
+      {
+        "access": "read_write",
+        "base": 1073741824,
+        "destination": "s_compute0_local_config_dma_regs",
+        "networks": [
+          "ethernet0_local_config",
+          "global_config",
+          "compute0_local_config"
+        ],
+        "size": 65536
+      },
+      {
+        "access": "read_write",
+        "base": 1073807360,
+        "destination": "s_compute1_local_config_dma_regs",
+        "networks": [
+          "ethernet0_local_config",
+          "global_config",
+          "compute1_local_config"
+        ],
+        "size": 65536
+      },
+      {
+        "access": "read_write",
+        "base": 1073872896,
+        "destination": "s_compute0_local_config_reset_ctrl",
+        "networks": [
+          "ethernet0_local_config",
+          "global_config",
+          "compute0_local_config"
+        ],
+        "size": 4096
+      },
+      {
+        "access": "read_write",
+        "base": 1073938432,
+        "destination": "s_memory0_local_config_controller_regs",
+        "networks": [
+          "ethernet0_local_config",
+          "global_config",
+          "memory0_local_config"
+        ],
+        "size": 4096
+      },
+      {
+        "access": "read_write",
+        "base": 1074003968,
+        "destination": "s_pcie0_local_config_controller_regs",
+        "networks": [
+          "ethernet0_local_config",
+          "global_config",
+          "pcie0_local_config"
+        ],
+        "size": 65536
+      },
+      {
+        "access": "read_write",
+        "base": 1074069504,
+        "destination": "s_ethernet0_local_config_controller_regs",
+        "networks": [
+          "ethernet0_local_config"
+        ],
+        "size": 65536
+      }
+    ],
+    "ethernet0_local_data.packet_dma": [
+      {
+        "access": "read_write",
+        "base": 268435456,
+        "destination": "s_compute0_local_data_sram",
+        "networks": [
+          "ethernet0_local_data",
+          "global_data",
+          "compute0_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read_write",
+        "base": 285212672,
+        "destination": "s_compute1_local_data_sram",
+        "networks": [
+          "ethernet0_local_data",
+          "global_data",
+          "compute1_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read_write",
+        "base": 301989888,
+        "destination": "s_pcie0_local_data_sram",
+        "networks": [
+          "ethernet0_local_data",
+          "global_data",
+          "pcie0_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read_write",
+        "base": 318767104,
+        "destination": "s_ethernet0_local_data_sram",
+        "networks": [
+          "ethernet0_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read_write",
+        "base": 4294967296,
+        "destination": "s_memory0_local_data_target_crossbar",
+        "networks": [
+          "ethernet0_local_data",
+          "global_data",
+          "memory0_local_data"
+        ],
+        "size": 1073741824
+      },
+      {
+        "access": "read_write",
+        "base": 5368709120,
+        "destination": "s_memory0_local_data_target_crossbar",
+        "networks": [
+          "ethernet0_local_data",
+          "global_data",
+          "memory0_local_data"
+        ],
+        "size": 1073741824
+      }
+    ],
+    "pcie0_local_config.management": [
+      {
+        "access": "read_write",
+        "base": 1073741824,
+        "destination": "s_compute0_local_config_dma_regs",
+        "networks": [
+          "pcie0_local_config",
+          "global_config",
+          "compute0_local_config"
+        ],
+        "size": 65536
+      },
+      {
+        "access": "read_write",
+        "base": 1073807360,
+        "destination": "s_compute1_local_config_dma_regs",
+        "networks": [
+          "pcie0_local_config",
+          "global_config",
+          "compute1_local_config"
+        ],
+        "size": 65536
+      },
+      {
+        "access": "read_write",
+        "base": 1073872896,
+        "destination": "s_compute0_local_config_reset_ctrl",
+        "networks": [
+          "pcie0_local_config",
+          "global_config",
+          "compute0_local_config"
+        ],
+        "size": 4096
+      },
+      {
+        "access": "read_write",
+        "base": 1073938432,
+        "destination": "s_memory0_local_config_controller_regs",
+        "networks": [
+          "pcie0_local_config",
+          "global_config",
+          "memory0_local_config"
+        ],
+        "size": 4096
+      },
+      {
+        "access": "read_write",
+        "base": 1074003968,
+        "destination": "s_pcie0_local_config_controller_regs",
+        "networks": [
+          "pcie0_local_config"
+        ],
+        "size": 65536
+      },
+      {
+        "access": "read_write",
+        "base": 1074069504,
+        "destination": "s_ethernet0_local_config_controller_regs",
+        "networks": [
+          "pcie0_local_config",
+          "global_config",
+          "ethernet0_local_config"
+        ],
+        "size": 65536
+      }
+    ],
+    "pcie0_local_data.host": [
+      {
+        "access": "read_write",
+        "base": 268435456,
+        "destination": "s_compute0_local_data_sram",
+        "networks": [
+          "pcie0_local_data",
+          "global_data",
+          "compute0_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read_write",
+        "base": 285212672,
+        "destination": "s_compute1_local_data_sram",
+        "networks": [
+          "pcie0_local_data",
+          "global_data",
+          "compute1_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read_write",
+        "base": 301989888,
+        "destination": "s_pcie0_local_data_sram",
+        "networks": [
+          "pcie0_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read_write",
+        "base": 318767104,
+        "destination": "s_ethernet0_local_data_sram",
+        "networks": [
+          "pcie0_local_data",
+          "global_data",
+          "ethernet0_local_data"
+        ],
+        "size": 1048576
+      },
+      {
+        "access": "read_write",
+        "base": 4294967296,
+        "destination": "s_memory0_local_data_target_crossbar",
+        "networks": [
+          "pcie0_local_data",
+          "global_data",
+          "memory0_local_data"
+        ],
+        "size": 1073741824
+      },
+      {
+        "access": "read_write",
+        "base": 5368709120,
+        "destination": "s_memory0_local_data_target_crossbar",
+        "networks": [
+          "pcie0_local_data",
+          "global_data",
+          "memory0_local_data"
+        ],
+        "size": 1073741824
+      }
+    ]
+  },
+  "project": "xezim_soc_dv",
+  "reset_domains": {
+    "soc": {
+      "clock": "soc",
+      "polarity": "active_low",
+      "source_port": "rst_ni"
+    }
+  },
+  "schema_version": 1,
+  "scope": "supported_noc_ports_links_routes_and_native_parameters",
+  "source_ir": {
+    "canonical_config_sha256": "63c9136f1ad32d12d404d9edaee4527dc0ac725c9811bc5d5f36965da110610b",
+    "config": {
+      "address_map": {
+        "config": [
+          {
+            "base": "0x40020000",
+            "name": "boot.reset_ctrl",
+            "size": "0x1000"
+          },
+          {
+            "base": "0x40000000",
+            "name": "compute0.dma",
+            "size": "0x10000"
+          },
+          {
+            "base": "0x40010000",
+            "name": "compute1.dma",
+            "size": "0x10000"
+          },
+          {
+            "base": "0x40050000",
+            "name": "ethernet0.ctrl",
+            "size": "0x10000"
+          },
+          {
+            "base": "0x40030000",
+            "name": "memory0.ctrl",
+            "size": "0x1000"
+          },
+          {
+            "base": "0x40040000",
+            "name": "pcie0.ctrl",
+            "size": "0x10000"
+          }
+        ],
+        "data": [
+          {
+            "base": "0x20000000",
+            "name": "boot.flash",
+            "size": "0x00010000"
+          },
+          {
+            "base": "0x00000000",
+            "name": "boot.rom",
+            "size": "0x00001000"
+          },
+          {
+            "base": "0x10000000",
+            "name": "compute0.sram",
+            "size": "0x00100000"
+          },
+          {
+            "base": "0x11000000",
+            "name": "compute1.sram",
+            "size": "0x00100000"
+          },
+          {
+            "base": "0x13000000",
+            "name": "ethernet0.sram",
+            "size": "0x00100000"
+          },
+          {
+            "base": "0x140000000",
+            "name": "memory0.ddr0",
+            "size": "0x40000000"
+          },
+          {
+            "base": "0x100000000",
+            "name": "memory0.hbm0",
+            "size": "0x40000000"
+          },
+          {
+            "base": "0x12000000",
+            "name": "pcie0.sram",
+            "size": "0x00100000"
+          }
+        ]
+      },
+      "boot": {
+        "flash_slot_stride": 256,
+        "image_source": "mapped_flash",
+        "primary": "compute0",
+        "program_words": 4,
+        "secondary": "compute1",
+        "secondary_release": "mmio",
+        "simulation_sram_bytes": 16384,
+        "sram_powerup": "unspecified",
+        "strategy": "rom_copy"
+      },
+      "buses": {
+        "config": {
+          "addr_bits": 32,
+          "data_bits": 32,
+          "protocol": "axi4_lite"
+        },
+        "data": {
+          "addr_bits": 64,
+          "data_bits": 64,
+          "id_bits": 4,
+          "protocol": "axi4"
+        }
+      },
+      "fabrics": {
+        "global_config": {
+          "backend": "floonoc",
+          "topology": "mesh"
+        },
+        "global_data": {
+          "backend": "floonoc",
+          "topology": "mesh"
+        },
+        "local_config": {
+          "backend": "floonoc",
+          "topology": "mesh"
+        },
+        "local_data": {
+          "backend": "floonoc",
+          "topology": "mesh"
+        },
+        "memory_data": {
+          "backend": "verilog_axi",
+          "topology": "crossbar"
+        },
+        "memory_local_data": {
+          "backend": "floonoc",
+          "topology": "mesh"
+        }
+      },
+      "memory_targets": [
+        {
+          "controller": "litedram",
+          "kind": "ddr",
+          "name": "memory0.ddr0",
+          "simulation": {
+            "backend": "axi_ram",
+            "pipeline_output": true
+          }
+        },
+        {
+          "controller": "hisa_hbm",
+          "kind": "hbm",
+          "name": "memory0.hbm0",
+          "simulation": {
+            "backend": "axi_ram",
+            "pipeline_output": false
+          }
+        }
+      ],
+      "name": "xezim_soc_dv",
+      "networks": {
+        "global_config": {
+          "protocol": "axi4_lite",
+          "reachable_subsystems": [
+            "compute0",
+            "compute1",
+            "ethernet0",
+            "memory0",
+            "pcie0"
+          ]
+        },
+        "global_data": {
+          "outputs": [
+            {
+              "name": "memory_ingress0",
+              "target": "memory0.hbm0"
+            },
+            {
+              "name": "memory_ingress1",
+              "target": "memory0.ddr0"
+            }
+          ],
+          "protocol": "axi4"
+        }
+      },
+      "schema_version": 2,
+      "subsystem_types": {
+        "compute": {
+          "dma": "pulp_idma",
+          "dma_parameters": {
+            "buffer_depth": 3,
+            "descriptor_prefetch": 0,
+            "num_ax_in_flight": 2
+          },
+          "local_config_fabric": "local_config",
+          "local_data_fabric": "local_data",
+          "sram_count": 1
+        },
+        "memory": {
+          "data_ingress_ports": 2,
+          "local_config_fabric": "local_config",
+          "local_data_fabric": "memory_data"
+        },
+        "peripheral": {
+          "local_config_fabric": "local_config",
+          "local_data_fabric": "local_data",
+          "sram_count": 1
+        }
+      },
+      "subsystems": [
+        {
+          "cpu": {
+            "adapter": "picorv32_axi",
+            "bus": "axi4_lite",
+            "ip": "picorv32"
+          },
+          "name": "compute0",
+          "type": "compute"
+        },
+        {
+          "cpu": {
+            "adapter": "serv_wishbone",
+            "bus": "wishbone",
+            "ip": "serv"
+          },
+          "name": "compute1",
+          "type": "compute"
+        },
+        {
+          "clock_domain": "soc",
+          "config_initiator": "management",
+          "data_initiator": "packet_dma",
+          "ip": "ethernet_queue_mac",
+          "name": "ethernet0",
+          "type": "peripheral"
+        },
+        {
+          "name": "memory0",
+          "type": "memory"
+        },
+        {
+          "clock_domain": "soc",
+          "config_initiator": "management",
+          "data_initiator": "host",
+          "ip": "verilog_pcie",
+          "name": "pcie0",
+          "type": "peripheral"
+        }
+      ],
+      "verification": {
+        "full_chip_boot": {
+          "mailbox_offset": "0x400",
+          "memory_model": "axi_to_mem_tc_sram",
+          "phase_timeout_cycles": 6000,
+          "phases": [
+            "init",
+            "run",
+            "check"
+          ],
+          "timeout_cycles": 80000
+        },
+        "memory": {
+          "burst_beats": 4,
+          "ingress_master_agents": 2,
+          "model_address_bits": 16
+        },
+        "scopes": [
+          {
+            "checks": [
+              "addresses",
+              "hierarchy",
+              "backends",
+              "reproducibility"
+            ],
+            "command": "make check-config",
+            "dut": "soc_definition",
+            "name": "configuration",
+            "status": "executable"
+          },
+          {
+            "checks": [
+              "all_memory_routes",
+              "axi_responses",
+              "readback",
+              "id_routing"
+            ],
+            "command": "make dv-memory",
+            "dut": "memory0.memory_data",
+            "name": "memory_fabric",
+            "status": "executable"
+          },
+          {
+            "checks": [
+              "injected_mismatch_detected"
+            ],
+            "command": "make dv-memory-negative",
+            "dut": "memory0.memory_data",
+            "name": "negative_readback",
+            "status": "executable"
+          },
+          {
+            "checks": [
+              "real_serv_instruction_fetch",
+              "lui_addi_sw_execution",
+              "expected_data_store"
+            ],
+            "command": "make dv-serv",
+            "dut": "compute1.cpu+standalone_sram",
+            "name": "serv_minimal",
+            "status": "executable"
+          },
+          {
+            "checks": [
+              "uninitialized_powerup",
+              "byte_write_strobes",
+              "independent_port_reads"
+            ],
+            "command": "make dv-sram",
+            "dut": "local_sram",
+            "name": "local_sram",
+            "status": "executable"
+          },
+          {
+            "checks": [
+              "cpu0_rom_fetch",
+              "flash_to_sram_stores",
+              "secondary_reset_release",
+              "both_cpu_signatures"
+            ],
+            "command": "make dv-boot",
+            "dut": "compute0.cpu+compute1.cpu+boot_rom+flash+sram+reset_ctrl",
+            "name": "cpu_cold_boot",
+            "status": "executable"
+          },
+          {
+            "checks": [
+              "local_fabric",
+              "dma_csr",
+              "dma_copy"
+            ],
+            "dut": "compute_subsystem",
+            "name": "compute_subsystem",
+            "status": "planned"
+          },
+          {
+            "checks": [
+              "routes",
+              "ordering",
+              "separate_control_traffic"
+            ],
+            "command": "make dv-supernoc",
+            "dut": "global_data+global_config",
+            "name": "global_nocs",
+            "status": "executable"
+          },
+          {
+            "checks": [
+              "all_eight_meshes",
+              "intended_destinations",
+              "every_mapped_window",
+              "concurrent_ids",
+              "bursts",
+              "byte_strobes",
+              "channel_stalls",
+              "downstream_slverr"
+            ],
+            "command": "make dv-supernoc",
+            "dut": "supernoc_tb",
+            "name": "supernoc_bfm",
+            "status": "executable"
+          },
+          {
+            "checks": [
+              "cpu_dma_hbm_ddr",
+              "interrupts",
+              "congestion"
+            ],
+            "dut": "soc_top",
+            "name": "full_chip",
+            "status": "planned"
+          },
+          {
+            "checks": [
+              "bus_loaded_firmware",
+              "real_cpus",
+              "init_run_check",
+              "peer_coordination",
+              "upstream_axi_memory_models"
+            ],
+            "command": "make dv-chip",
+            "dut": "soc_top+full_chip_tb",
+            "name": "full_chip_boot",
+            "status": "executable"
+          }
+        ]
+      }
+    },
+    "emission_order": {
+      "address_map": {
+        "config": [
+          "compute0.dma",
+          "compute1.dma",
+          "boot.reset_ctrl",
+          "memory0.ctrl",
+          "pcie0.ctrl",
+          "ethernet0.ctrl"
+        ],
+        "data": [
+          "boot.rom",
+          "boot.flash",
+          "compute0.sram",
+          "compute1.sram",
+          "pcie0.sram",
+          "ethernet0.sram",
+          "memory0.hbm0",
+          "memory0.ddr0"
+        ]
+      },
+      "memory_targets": [
+        "memory0.hbm0",
+        "memory0.ddr0"
+      ],
+      "networks": {
+        "global_config": {
+          "reachable_subsystems": [
+            "compute0",
+            "compute1",
+            "memory0",
+            "pcie0",
+            "ethernet0"
+          ]
+        },
+        "global_data": {
+          "outputs": [
+            "memory_ingress0",
+            "memory_ingress1"
+          ]
+        }
+      },
+      "subsystems": [
+        "compute0",
+        "compute1",
+        "memory0",
+        "pcie0",
+        "ethernet0"
+      ]
+    },
+    "project": "xezim_soc_dv",
+    "schema_version": 1,
+    "source_ir_sha256": "652f7eab50e506bb31390a68c15983100e90271ed3c36690938231d3489582d6"
+  },
+  "source_locks": {
+    "Bender.lock": "cb7c304646ccb61b1ff33055769dd29d2c14800ce66423613fee513f3f93f50c",
+    "Bender.yml": "2442e3516d5eb142092a4d71f85daf5458fbcfc4de611dc861ca7e8cc95b207d",
+    "config/ip.lock.yaml": "37cacf84332e605648cb9a05c89c826dafaddd6cc1926f468fead7fc12fff5a4"
+  },
+  "variant": "default"
+}

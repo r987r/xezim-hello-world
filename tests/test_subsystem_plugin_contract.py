@@ -1,5 +1,5 @@
 import unittest
-from tools.subsystem_plugin_contract import Port, SubsystemContract, Registry
+from tools.subsystem_plugin_contract import Implementation, Port, SubsystemContract, Registry
 
 
 class SubsystemPluginContractTests(unittest.TestCase):
@@ -35,6 +35,30 @@ class SubsystemPluginContractTests(unittest.TestCase):
         p = Port("a", "axi4", "input", "target", 64, "clk")
         with self.assertRaisesRegex(ValueError, "duplicate"):
             SubsystemContract("x", ("clk",), (p,p), "x")
+
+    def test_concrete_bindings_check_address_id_user_and_reset(self):
+        from dataclasses import replace
+        source = Port("source", "axi4", "output", "initiator", 64, "soc",
+                      addr_width=64, id_width=4, user_width=1, reset="soc")
+        destination = replace(source, name="sink", direction="input", role="target")
+        self.assertEqual(self.r.check_ports(source, destination)["bits"], 64)
+        for field, value in (("addr_width", 32), ("id_width", 3),
+                             ("user_width", 2), ("reset", "other")):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "mismatch"):
+                self.r.check_ports(source, replace(destination, **{field: value}))
+
+    def test_implementation_registration_requires_known_type_and_safe_sources(self):
+        contract = Implementation("existing", "ethernet", "existing", "existing",
+                                  ("rtl/existing.sv",), ("pinned_provider",))
+        self.r.register_implementation(contract)
+        self.assertIs(self.r.implementation("existing"), contract)
+        with self.assertRaisesRegex(ValueError, "duplicate implementation"):
+            self.r.register_implementation(contract)
+        with self.assertRaisesRegex(ValueError, "registered emitter/source"):
+            self.r.implementation("unknown")
+        for path in ("/tmp/source.sv", "../source.sv", "rtl/../source.sv"):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "repository-relative"):
+                Implementation("x", "ethernet", "x", "x", (path,))
 
 
 if __name__ == "__main__":

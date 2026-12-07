@@ -36,10 +36,11 @@ def variant_configuration(source: dict) -> dict:
     return cfg
 
 
-def prepare(cfg: dict, out: Path) -> dict:
+def prepare(cfg: dict, out: Path, *, variant_name: str = "ddr") -> dict:
     import floonoc_gen
     import supernoc_gen
     import socgen
+    import soc_ir
     sys.path.insert(0, str(DDR))
     from port_contract import emitted_port_widths
     from config_noc_init_contract import compile_transport
@@ -62,11 +63,12 @@ def prepare(cfg: dict, out: Path) -> dict:
     # Instead validate its physical address/routing invariants separately.
     socgen.check_region_map(variant["address_map"]["config"], 32, "config")
     knobs = yaml.safe_load((ROOT / "config" / "interface_contracts.yaml").read_text())
+    build_ir = soc_ir.compile_build_ir(variant, knobs, variant=variant_name)
     root = out / "ddr_noc"
     noc_root = root / "noc" / "floonoc"
-    floonoc_gen.generate_all(variant, knobs, noc_root)
+    floonoc_gen.generate_all(variant, knobs, noc_root, build_ir=build_ir)
     noc_manifest = supernoc_gen.emit(variant, noc_root,
-                                    root / "supernoc" / "supernoc_tb.sv")
+                                    root / "supernoc" / "supernoc_tb.sv", build_ir=build_ir)
     plan = json.loads((ddr_generated / "ddr4_init_plan.json").read_text())
     csr = json.loads((ddr_generated / "csr.json").read_text())
     wb_bits = ports["wb_ctrl_adr"]
@@ -86,7 +88,8 @@ def prepare(cfg: dict, out: Path) -> dict:
     generate_ddr_csr(root / "soc.yaml", ddr_generated / "csr.json",
                      root / "ddr4_init_script.json", csr_catalog)
     return {
-        "variant_cfg": variant, "noc_manifest": noc_manifest, "noc_root": noc_root,
+        "variant_cfg": variant, "build_ir": build_ir,
+        "noc_manifest": noc_manifest, "noc_root": noc_root,
         "source_root": root, "wb_base": contract["generated_wb_base"],
         "wb_bits": wb_bits, "controller_files": controller_files,
         "contract": contract, "csr_catalog": str(csr_catalog)

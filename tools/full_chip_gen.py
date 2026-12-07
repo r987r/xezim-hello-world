@@ -7,8 +7,10 @@ subsystem from the same endpoint graph; physical DRAM controllers remain pending
 """
 import json
 from pathlib import Path
+import yaml
 import chip_bootgen
-from soc_ir import compile_source_ir, emitter_config
+from soc_ir import compile_build_ir, emitter_config, validate_build_ir, validate_generated_nocs
+from soc_ip_compose import implementation, resolve_components
 import pcie_chip
 import pcie_outbound
 from test_flow_codec import sv_event
@@ -66,7 +68,7 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
          pcie_outbound_mode=False,
          ethernet_mode=False, ethernet_cpu_mode=False,
          real_ddr_mode=False, ddr_wb_base=0, ddr_wb_adr_bits=30,
-         peakrdl_reset=False, scenario_action_count=0):
+         peakrdl_reset=False, scenario_action_count=0, build_ir=None):
     """Emit normal or opt-in compiled CPU Ethernet/PCIe/DMA firmware."""
     if ethernet_cpu_mode and not (ethernet_mode and cpu_dma_mode):
         raise ValueError('real Ethernet CPU test requires active Ethernet and C-hook')
@@ -83,25 +85,37 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
         raise ValueError('bad generated DDR Wishbone parameters')
     if pcie_outbound_mode and not (pcie_host_mode and cpu_dma_mode):
         raise ValueError('outbound PCIe requires real CPU/iDMA and host PCIe variant')
-    if pcie_host_mode:
-        cfg = pcie_chip.host_variant_config(cfg)
-    # Consume canonical source values for every selected full-chip build.
-    # Preserve legacy ABI/port ordering through the shared IR compatibility boundary.
-    cfg = emitter_config(compile_source_ir(cfg))
-    ethernet = [s for s in cfg['subsystems'] if s['type']=='peripheral' and
-                s.get('ip')=='ethernet_queue_mac']
-    if ethernet_mode and len(ethernet)!=1:
-        raise ValueError('Ethernet mode requires one configured Ethernet queue MAC')
     if peakrdl_reset and len([i for i in cfg['subsystems'] if i['type']=='compute']) != 2:
         raise ValueError('CSR-2 PeakRDL reset is qualified only for the two-core full-chip variant')
+    # Resolve the same selected NoC plan used by the structural emitters. The
+    # PCIe firmware overlay changes only the known flash slot, not that plan.
+    knobs = yaml.safe_load((Path(__file__).resolve().parents[1]/'config/interface_contracts.yaml').read_text())
+    if build_ir is None:
+        build_ir = compile_build_ir(cfg, knobs)
+    else:
+        build_ir = validate_build_ir(build_ir, soc=cfg, knobs=knobs)
+    cfg = emitter_config(build_ir['source_ir'])
+    if pcie_host_mode:
+        cfg = pcie_chip.host_variant_config(cfg)
+    components = resolve_components(
+        cfg, noc_manifest, build_ir=build_ir, pcie_host_mode=pcie_host_mode,
+        ethernet_mode=ethernet_mode, real_ddr_mode=real_ddr_mode,
+        pcie_outbound_mode=pcie_outbound_mode)
+    nets = validate_generated_nocs(build_ir, noc_root)['manifest']['networks']
+    ports = components['masters'] + components['slaves']
+    compute_bindings = {c['name']:c for c in components['computes']}
+    for core in (s for s in cfg['subsystems'] if s['type']=='compute'):
+        dma_params_for(cfg, core)
+    pcie_components = [p for p in components['peripherals']
+                       if p['implementation']=='verilog_pcie']
+    ethernet_components = [p for p in components['peripherals']
+                           if p['implementation']=='ethernet_queue_mac']
+    pcie = [p['config'] for p in pcie_components]
+    ethernet = [p['config'] for p in ethernet_components]
     fw, firmware = chip_bootgen.emit(cfg, out, cpu0_run_hook=cpu0_run_hook,
                                      pcie_host_phase=pcie_host_mode)
-    nets = json.loads((noc_root/'manifest.json').read_text())['networks']
-    ports = noc_manifest['masters'] + noc_manifest['slaves']
     cores = fw['cores']
     count = len(cores)
-    if cfg['buses']['data'] != {'protocol':'axi4','addr_bits':64,'data_bits':64,'id_bits':4}:
-        raise ValueError('full-chip CPU adapters require the selected 64-bit AXI4 / 4-bit input-ID contract')
     all_ports = {p['name']:p for p in ports}
     def dtype(p, suffix):
         role = 'in' if p['name'].startswith('m_') else 'out'
@@ -113,8 +127,6 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
         return f'  {name}'+args+f' {instance} (\n    '+',\n    '.join('.'+k+'('+str(v)+')' for k,v in connections.items())+'\n  );'
     def monitor(i):
         return {f'mon_{name}_o':f'sram_{name}_o[{i}*{bits} +: {bits}]' for name,bits in [('valid',1),('write',1),('addr',64),('data',64),('strb',8)]}
-    if cfg['subsystem_types']['compute']['dma'] != 'pulp_idma':
-        raise ValueError('generated chip DMA requires pinned PULP iDMA')
     probe = probe_ports()
     cfgprobe = probe_ports('cfgprobe', addr_bits=32, data_bits=32, id_bits=1)
     lines = ['`timescale 1ns/1ps', '// Generated chip boot + DMA configuration: see gen/chip/manifest.json.',
@@ -166,10 +178,6 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
     ctrl = {x['name']:int(x['base'],0) for x in cfg['address_map']['config']}
     cfg_base = min(ctrl.values())
     cfg_end = max(int(x['base'],0)+int(x['size'],0) for x in cfg['address_map']['config'])
-    for r in cfg['address_map']['data']:
-        base, end = int(r['base'],0), int(r['base'],0)+int(r['size'],0)
-        if base < cfg_end and end > cfg_base:
-            raise ValueError('CPU config address classification overlaps a data aperture')
     reg_bytes = 1 << max(2, (4*count-1).bit_length())
     lines += [f'  logic [{reg_bytes-1}:0][7:0] reset_regs;', f'  logic [{count-1}:0] cpu_reset_n;']
     if count == 1:
@@ -182,7 +190,7 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
             "  assign reset_regs = {{%d{1'b0}}, reset_hwif_out.cpu_release.secondary_release.value};" % (reg_bytes*8-(count-1)),
         ]
     first = cores[0]['name']
-    cfg_port = all_ports[f'm_{first}_local_config_cpu']
+    cfg_port = compute_bindings[first]['ports']['config']
     lines += [f'  {dtype(cfg_port,"req")} cfgprobe_req;']
     for pin, _, ch, member in cfgprobe:
         if request_field(ch,member):
@@ -201,14 +209,16 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
               "  assign cfgprobe_req.ar.user = '0;"]
     for i, core in enumerate(cores):
         name = core['name']
-        d = all_ports[f'm_{name}_local_data_cpu']
-        c = all_ports[f'm_{name}_local_config_cpu']
+        component = compute_bindings[name]
+        cpu = implementation(component['cpu'])
+        d = component['ports']['data']
+        c = component['ports']['config']
         lines += [f'  lite_req_t cpu_{i}_req;', f'  lite_resp_t cpu_{i}_rsp;']
         release = 'rst_ni' if i == 0 else f'rst_ni && reset_regs[{(i-1)//8}][{(i-1)%8}] && !hold_mask_i[{i}]'
         if real_ddr_mode:
             release += ' && !ddr_init_mode_i'
         lines += [f'  assign cpu_reset_n[{i}] = ({release}) && !DmaTestMode;', f'  assign released_o[{i}] = cpu_reset_n[{i}];']
-        if i == 0:
+        if cpu.emitter == 'picorv32_cpu':
             con = {'clk':'clk_i','rst':f'!cpu_reset_n[{i}]','trap':f'cpu_{i}_trap'}
             lines += [f'  logic cpu_{i}_trap;']
             mapping = {'awvalid':'aw_valid','awready':'aw_ready','awaddr':'aw.addr','awprot':'aw.prot',
@@ -218,7 +228,7 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
             from_cpu = {'awvalid','awaddr','awprot','wvalid','wdata','wstrb','bready','arvalid','araddr','arprot','rready'}
             for port, path in mapping.items():
                 con[port] = f'cpu_{i}_{"req" if port in from_cpu else "rsp"}.{path}'
-            lines += ['  picorv32_cpu_adapter u_cpu_'+name+' (\n    '+',\n    '.join(f'.{k}({v})' for k,v in con.items())+'\n  );',
+            lines += ['  '+cpu.rtl_module+' u_cpu_'+name+' (\n    '+',\n    '.join(f'.{k}({v})' for k,v in con.items())+'\n  );',
                       f'  always @(posedge clk_i) if (cpu_reset_n[{i}] && cpu_{i}_trap) $fatal(1, "CPU0 trap");',
                       f'  assign fetch_valid_o[{i}] = cpu_{i}_req.ar_valid && cpu_{i}_rsp.ar_ready && cpu_{i}_req.ar.prot[2];',
                       f'  assign fetch_addr_o[{i}*32 +: 32] = cpu_{i}_req.ar.addr;']
@@ -226,7 +236,7 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
             lines += [f'  logic [31:0] c{i}_ia, c{i}_da, c{i}_wd, c{i}_ir, c{i}_dr;',
                       f'  logic [3:0] c{i}_sel;', f'  logic c{i}_ic, c{i}_dc, c{i}_we, c{i}_iack, c{i}_dack;',
                       f'  lite_req_t [1:0] c{i}_req;', f'  lite_resp_t [1:0] c{i}_rsp;']
-            lines += [module('serv_cpu_adapter', 'u_cpu_'+name, {'RESET_PC':f"32'h{fw['sram_bases'][i]:08x}"}, {
+            lines += [module(cpu.rtl_module, 'u_cpu_'+name, {'RESET_PC':f"32'h{fw['sram_bases'][i]:08x}"}, {
                 'clk':'clk_i','rst':f'!cpu_reset_n[{i}]','ibus_addr':f'c{i}_ia','ibus_cyc':f'c{i}_ic',
                 'ibus_rdata':f'c{i}_ir','ibus_ack':f'c{i}_iack','dbus_addr':f'c{i}_da','dbus_data':f'c{i}_wd',
                 'dbus_select':f'c{i}_sel','dbus_write':f'c{i}_we','dbus_cyc':f'c{i}_dc','dbus_rdata':f'c{i}_dr','dbus_ack':f'c{i}_dack'})]
@@ -264,7 +274,7 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
             'cfg_req_o':f'cpu_config_{i}_req' if i == 0 else req(c),
             'cfg_rsp_i':f'cpu_config_{i}_rsp' if i == 0 else rsp(c)}),
             f'  always @(posedge clk_i) if (cpu_reset_n[{i}] && ((cpu_{i}_rsp.r_valid && cpu_{i}_req.r_ready && cpu_{i}_rsp.r.resp != 0) || (cpu_{i}_rsp.b_valid && cpu_{i}_req.b_ready && cpu_{i}_rsp.b.resp != 0))) $fatal(1, "CPU bus error {name}");']
-        dma = all_ports[f'm_{name}_local_data_dma']
+        dma = component['ports']['dma']
         lines += [f'  logic [63:0] dma_{i}_apb_addr, dma_{i}_apb_data;',
                   f'  logic dma_{i}_apb_write, dma_{i}_apb_select, dma_{i}_apb_enable;',
                   f'  logic dma_{i}_apb_ready, dma_{i}_apb_error;',
@@ -308,7 +318,7 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
                 engine_con['dma_'+ch+member] = field(dma_engine_req if is_req else dma_engine_rsp, ch, member)
         dma_opts = dma_params_for(cfg, core)
         lines += [f'  if (DmaEnable) begin: gen_dma_{name}',
-                  module('soc_idma_engine', 'u_dma_'+name, {
+                  module(implementation(component['dma']).rtl_module, 'u_dma_'+name, {
                       'NumAxInFlight': dma_opts['num_ax_in_flight'],
                       'BufferDepth': dma_opts['buffer_depth'],
                       'DescriptorPrefetch': dma_opts['descriptor_prefetch']
@@ -322,13 +332,8 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
             lines += [f"    assign {req(dma)} = '0;"]
         lines += [f"    assign dma_irq_o[{i}] = 1'b0;", '  end']
     # Exactly one agent drives PCIe0's data initiator in this opt-in mode.
-    pcie = [s for s in cfg["subsystems"]
-            if s["type"] == "peripheral" and s.get("ip") == "verilog_pcie"]
-    if pcie_host_mode and len(pcie) != 1:
-        raise ValueError("PCIe host mode requires exactly one PCIe subsystem")
     if pcie_host_mode:
-        active = pcie[0]
-        host = all_ports[f"m_{active['name']}_local_data_{active['data_initiator']}"]
+        host = pcie_components[0]['ports']['data']
         lines += [pcie_chip.bridge_lines(req(host), rsp(host))]
         if pcie_outbound_mode:
             lines += [pcie_outbound.requester_lines()]
@@ -338,20 +343,14 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
             '  logic [7:0] pcie_sram_strb;',
         ]
     if ethernet_mode:
-        eth = ethernet[0]
-        packet = all_ports[f"m_{eth['name']}_local_data_{eth['data_initiator']}"]
-        region = next(r for r in cfg['address_map']['data']
-                      if r['name']==eth['name']+'.sram')
+        attachment = ethernet_components[0]
+        packet = attachment['ports']['data']
+        region = attachment['sram_aperture']
         base = int(region['base'],0)
         bytes_available = cfg['boot']['simulation_sram_bytes']
-        if bytes_available < 0x4000:
-            raise ValueError('Ethernet needs at least 16 KiB of modeled SRAM')
-        ddr = next(r for r in cfg['address_map']['data']
-                   if r['name']=='memory0.ddr0')
+        ddr = attachment['alternate_aperture']
         ddr_base = int(ddr['base'],0)
         model_bytes = 1 << cfg['verification']['memory']['model_address_bits']
-        if model_bytes > int(ddr['size'],0):
-            raise ValueError('modeled DDR backing exceeds configured DDR window')
         lines += [
             '  logic ethq_cfg_valid, ethq_cfg_write, ethq_cfg_ready, ethq_cfg_error;',
             '  logic [7:0] ethq_cfg_addr;',
@@ -392,7 +391,8 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
             'ALT_BUFFER_BASE':f"64'h{ddr_base:016x}",
             'ALT_BUFFER_BYTES':f"64'h{model_bytes:x}",
         }
-        lines += [module('ethernet0_axi_mvp','u_ethernet_mvp',
+        lines += [module(implementation(attachment['implementation']).rtl_module,
+                         attachment['metadata']['rtl_instance'],
                          eth_params,eth_ports)]
         for ch in ('aw','ar'):
             for member in ('qos','region','user'):
@@ -409,19 +409,16 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
             if name not in all_ports:
                 raise ValueError("missing selected memory DMA attachment")
             lines += [f"  assign {req(all_ports[name])} = '0;"]
-    for sub in (s for s in cfg["subsystems"] if s["type"] == "peripheral"):
-        for plane, endpoint in (("data", sub["data_initiator"]),
-                                ("config", sub["config_initiator"])):
-            if pcie_host_mode and sub is pcie[0] and plane == "data":
+    for attachment in components['peripherals']:
+        for plane, endpoint in (("data", "data"), ("config", "management")):
+            if attachment['active'] and plane == "data":
                 continue
-            if ethernet_mode and sub is ethernet[0] and plane == "data":
-                continue
-            port = all_ports[f"m_{sub['name']}_local_{plane}_{endpoint}"]
+            port = attachment['ports'][endpoint]
             lines += [f"  assign {req(port)} = '0;"]
     if real_ddr_mode:
         lines += ['  logic ddr_init_done, ddr_init_error;']
     # Leaf attachments: SRAM/ROM/flash use only upstream memory/IP modules.
-    for p in noc_manifest['slaves']:
+    for p in components['slaves']:
         ep = p['endpoint']
         if ep == 'sram' or ep in ('boot_rom','boot_flash'):
             region = p['regions'][0]
@@ -453,11 +450,11 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
                     'ReadOnly':int(is_rom),'InitFile':f'"{image_prefix}/{image}"' if image else '""'},
                     {'clk_i':'clk_i','rst_ni':'rst_ni','req_i':req(p),'rsp_o':rsp(p),**mon})]
         elif pcie_outbound_mode and ep == 'controller_regs' and p['network'] == pcie[0]['name']+'_local_config':
-            pcie_csr = next(r for r in cfg['address_map']['config']
-                            if r['name'] == pcie[0]['name']+'.ctrl')
-            pcie_sram = next(r for r in cfg['address_map']['data']
-                             if r['name'] == pcie[0]['name']+'.sram')
-            lines += [module('pcie_requester_axi_regs', 'u_pcie_requester_csrs', {
+            attachment = pcie_components[0]
+            pcie_csr = attachment['csr_aperture']
+            pcie_sram = attachment['sram_aperture']
+            lines += [module(attachment['metadata']['csr_module'],
+                             attachment['metadata']['csr_instance'], {
                 'axi_req_t':dtype(p,'req'), 'axi_rsp_t':dtype(p,'rsp'),
                 'lite_req_t':'lite_req_t', 'lite_rsp_t':'lite_resp_t',
                 'AxiIdWidth':p['id_width'],
@@ -481,9 +478,10 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
             # Live memory controller wrapper below owns this separate Config NoC target.
             pass
         elif ethernet_mode and ep == 'controller_regs' and p['network'] == ethernet[0]['name']+'_local_config':
-            ctrl_region = next(r for r in cfg['address_map']['config']
-                               if r['name'] == ethernet[0]['name']+'.ctrl')
-            lines += [module('ethernet_queue_axi_regs','u_ethernet_queue_regs',{
+            attachment = ethernet_components[0]
+            ctrl_region = attachment['csr_aperture']
+            lines += [module(attachment['metadata']['csr_module'],
+                             attachment['metadata']['csr_instance'],{
                 'axi_req_t':dtype(p,'req'),'axi_rsp_t':dtype(p,'rsp'),
                 'lite_req_t':'lite_req_t','lite_rsp_t':'lite_resp_t',
                 'AxiIdWidth':p['id_width'],
@@ -562,14 +560,16 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
                 'axi_req_i':'reset_req','axi_resp_o':'reset_rsp','reg_d_i':"'0",'reg_load_i':"'0",'reg_q_o':'reset_regs',
                 'wr_active_o':'','rd_active_o':''}))]
         elif ep == 'target_crossbar':
-            targets = cfg['memory_targets']
-            window = {r['name']:r for r in cfg['address_map']['data']}
+            targets = [target['config'] for target in components['memory_targets']]
+            window = {target['name']:target['aperture'] for target in components['memory_targets']}
             for i,t in enumerate(targets):
+                target = components['memory_targets'][i]
+                backend = implementation(target['implementation'])
                 lines += [f'  {dtype(p,"req")} memory_{i}_req;',f'  {dtype(p,"rsp")} memory_{i}_rsp;']
                 base = int(window[t['name']]['base'],0)
-                if real_ddr_mode and t['name'] == 'memory0.ddr0':
-                    control = all_ports['s_memory0_local_config_controller_regs']
-                    lines += [module('ddr_litedram_fullchip_target','u_ddr_real',{
+                if backend.emitter == 'litedram':
+                    control = target['ports']['config']
+                    lines += [module(backend.rtl_module,'u_ddr_real',{
                         'data_req_t':dtype(p,'req'),'data_rsp_t':dtype(p,'rsp'),
                         'cfg_req_t':dtype(control,'req'),'cfg_rsp_t':dtype(control,'rsp'),
                         'WB_BASE':f"32'h{ddr_wb_base:08x}",
@@ -580,7 +580,7 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
                         'ddr_init_done_o':'ddr_init_done','ddr_init_error_o':'ddr_init_error'}),
                         f"  assign memory_{i}_req.aw.atop = '0;"]
                 else:
-                    lines += [module('axi_sram_target',f'u_memory_model_{i}',{'req_t':dtype(p,'req'),'rsp_t':dtype(p,'rsp'),
+                    lines += [module(backend.rtl_module,f'u_memory_model_{i}',{'req_t':dtype(p,'req'),'rsp_t':dtype(p,'rsp'),
                         'IdWidth':p['id_width'],'Base':f"64'h{base:016x}",'Bytes':1 << cfg['verification']['memory']['model_address_bits']},
                         {'clk_i':'clk_i','rst_ni':'rst_ni','req_i':f'memory_{i}_req','rsp_o':f'memory_{i}_rsp',
                          **{f'mon_{k}_o':'' for k in ('valid','write','addr','data','strb')}}),f"  assign memory_{i}_req.aw.atop = '0;"]
@@ -638,27 +638,7 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
                 'memory_crossbar_inputs':1,
                 'memory_crossbar_outputs':len(cfg['memory_targets']),
                 'memory_controllers':('Pinned LiteDRAM RTL + modeled DFI for DDR; HBM SRAM model' if real_ddr_mode else 'AXI slave SRAM models only; no physical HBM/DDR RTL'),
-                'peripheral_subsystems':[{
-                    'name':s['name'],'ip':s['ip'],
-                    'local_data_noc':s['name']+'_local_data',
-                    'local_config_noc':s['name']+'_local_config',
-                    'rtl_attachment':('live_pcie_tlp_axi_bridge' if pcie_host_mode and
-                                      s.get('ip') == 'verilog_pcie' else
-                                      'live_ethernet_gmii_queue_axi_mvp' if ethernet_mode and
-                                      s.get('ip') == 'ethernet_queue_mac' else 'reserved_idle'),
-                    **({'rtl_module':'pcie_axi_master','rtl_instance':'u_bridge',
-                         **({'csr_module':'pcie_requester_axi_regs',
-                             'csr_instance':'u_pcie_requester_csrs'}
-                            if pcie_outbound_mode else {})}
-                       if pcie_host_mode and s.get('ip') == 'verilog_pcie' else
-                       {'rtl_module':'ethernet0_axi_mvp','rtl_instance':'u_ethernet_mvp',
-                        'csr_module':'ethernet_queue_axi_regs','csr_instance':'u_ethernet_queue_regs'}
-                       if ethernet_mode and s.get('ip') == 'ethernet_queue_mac' else {}),
-                    'csr_attachment':('live_pcie_requester_axi4_lite' if pcie_outbound_mode and
-                                      s.get('ip') == 'verilog_pcie' else
-                                      'live_ethernet_queue_axi4_lite' if ethernet_mode and
-                                      s.get('ip') == 'ethernet_queue_mac' else 'explicit_axi_error')}
-                    for s in cfg['subsystems'] if s['type']=='peripheral'],
+                'peripheral_subsystems':[p['metadata'] for p in components['peripherals']],
                 'dma':'PULP iDMA engines generated for each compute, enabled by DmaEnable=1; data ports route via local FlooNoCs and 32-bit CSRs via local/global config FlooNoCs; old boot defaults to disabled.',
                 'firmware':'firmware.json','reset_register_bytes':reg_bytes,
                 'memory_models':[{'name':t['name'], 'base':int(next(r['base'] for r in cfg['address_map']['data'] if r['name']==t['name']),0),
@@ -683,7 +663,7 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
         actors[f'{name}_local_config.dma_regs'] = {
             'kind':'reserved_error',
             'label':'DMA CSR error responder; DmaEnable=0 in cold boot'}
-    for port in noc_manifest['slaves']:
+    for port in components['slaves']:
         endpoint=port['endpoint']
         actor={'kind':'rtl_model','label':'Upstream AXI SRAM/ROM model'} if endpoint in ('sram','boot_rom','boot_flash') else (
             {'kind':'rtl_registers','label':'Reset register bank (RTL)'} if endpoint=='reset_ctrl' else (

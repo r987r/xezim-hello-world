@@ -4,6 +4,10 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'tools/noc_plan.py'
+      - 'tools/soc_ir.py'
+      - 'tools/soc_ip_compose.py'
+      - 'tools/subsystem_plugin_contract.py'
       - 'config/fabric_latency.yaml'
       - 'config/regression.yaml'
       - 'config/hardware-builds.yaml'

@@ -61,12 +61,27 @@ class GeneratorIRConsumerTests(unittest.TestCase):
             with self.assertRaisesRegex(generate.GenerationError,
                                         "failed to emit"):
                 generate.verify_generated_source_graph(self.cfg, Path(tmp))
+
             link = Path(tmp) / "diagrams/noc-topology.json"
             link.parent.mkdir(parents=True)
             link.symlink_to(ROOT / "gen/diagrams/noc-topology.json")
             with self.assertRaisesRegex(generate.GenerationError,
                                         "failed to emit"):
                 generate.verify_generated_source_graph(self.cfg, Path(tmp))
+
+    def test_unresolved_reset_domain_fails_before_any_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            soc = copy.deepcopy(self.cfg)
+            soc["fabrics"]["global_config"]["reset_domain"] = "unqualified_reset"
+            config = root / "soc.yaml"
+            config.write_text(yaml.safe_dump(soc, sort_keys=False))
+            readme = root / "README.md"
+            readme.write_text((ROOT / "README.md").read_text())
+            output = root / "generated"
+            with self.assertRaisesRegex(ValueError, "clock/reset domain"):
+                generate.build(config, output, readme)
+            self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":
