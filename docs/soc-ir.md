@@ -1,62 +1,83 @@
-# Canonical SoC graph (incremental SoC-IR, #165)
+# Canonical SoC source inputs and generated graph
 
-The initial canonical schema is a **source-declared** stable graph built from
-the existing authoritative config/soc.yaml and generated
-gen/diagrams/noc-topology.json. This deliberately does not introduce another
-RTL emitter, a replacement for Bender/FlooGen, or claims of live packet
-engines or elaborated bit-level connectivity.
+`config/soc.yaml` and each project's cataloged SoC configuration remain the
+architecture inputs. `tools/soc_ir.py` supplies shared normalization for
+the full-chip emitter and the source-declared graph built from generated
+`gen/diagrams/noc-topology.json`. These are source contracts; elaborated
+port bindings and observed traffic have separate evidence.
 
-Run:
+## Full-chip emitter input
 
-    python3 tools/soc_ir.py --out .tools/soc-ir/default.json
-    python3 tools/soc_ir.py --out .tools/soc-ir/default.json --check
-    python3 -m unittest tests.test_soc_ir -v
+`full_chip_gen.emit()` passes its selected configuration through
+`compile_source_ir()` and `emitter_config()` before generating RTL, testbench
+and firmware. The source IR contains the canonical configuration, project
+identity, configuration digest and a separate `emission_order` record.
+Both catalog configurations and existing opt-in callers use this boundary.
 
-The source IR contains normalized subsystems, address apertures, buses,
-fabric/backend declarations, named network outputs and generated router/NI
-instances. Links use stable endpoint-derived identities rather than
-noc_link_0001 presentation indexes. It contains evidence labels for source-only
-topology and records missing elaboration and missing generator adoption
-explicitly. Byte-identical repetition is a CI check. A mismatched SoC source,
-duplicate physical route, missing endpoint or invalid address aperture fails
-closed; the existing socgen validator remains the address/boot authority.
+Canonical named lists are sorted for stable semantic comparison. The
+emission-order record preserves the selected configuration's subsystem,
+memory, address-region, network-output and reachable-subsystem traversal
+order. Those orders can affect packed port indices, firmware addresses and
+generated text, so emission restores them explicitly. The resolved values
+are copied from the canonical configuration; modifying a caller's returned
+configuration does not mutate the IR. Stale digests, foreign identities and
+incomplete traversal orders fail before emission.
 
-Next (separate PR stages): have one chosen generator consume this IR while
-proving byte-identical output, introduce first named test-independent build
-variant, then migrate remaining RTL/NoC/address/CSR/monitor emitters. Opt-in
-Ethernet/PCIe/DDR compositions currently depend on legacy regress.py modes:
-do not mislabel the initial default IR as the actual opt-in compiled RTL.
-Related: #162, #163, #164, #166, #46, #152.
+The existing RTL emitter still owns module instantiation and wiring. This
+compatibility boundary does not resolve arbitrary IP combinations or accept
+an independently elaborated netlist. Full configuration validation remains
+with the existing SoC and project validators; normalization is not a second
+validator. Opt-in hardware selection still uses the existing regression
+modes.
 
+Run the focused source and output-parity checks with:
 
-## Generator source-closure enforcement (#165/#166)
+```bash
+python3 -m unittest tests.test_soc_ir tests.test_full_chip_gen -v
+make check-generated
+```
 
-The existing atomic \`make gen\` pipeline now validates the emitted
-\`gen/diagrams/noc-topology.json\` against the **same** canonical SoC IR and
-typed IP/subsystem contracts immediately after FlooGen+diagram generation,
-before staging is published. Unknown endpoints, missing required SoC
-instances, duplicate graph links, unsupported clock domains and mismatched IP
-declarations fail generation without replacing the previous checked-in
-\`gen/\` tree. The default RTL/firmware/diagrams have **not changed**.
+The unit checks cover both catalog configurations, traversal order,
+identity rejection and byte parity with tracked default RTL, testbench and
+firmware. Actual selected RTL compilation and CPU/combined protocol
+regressions remain independent acceptance gates.
 
-This is a real **consumer** of the canonical IR in the generator's acceptance
-path, but the legacy RTL emitters still accept the original SoC YAML and
-selected opt-in variant wiring has not been generalized. Follow-on #165/#166
-work must convert at least one RTL emission step to IR input and qualify
-old/new generated SV byte equivalence and actual transactions. The source
-graph is *not* slang netlist bit proof or passive traffic evidence (#46/#152).
+## Generated topology and source closure
 
-### Default review emitter's first canonical IR input
+```bash
+python3 tools/soc_ir.py --out .tools/soc-ir/default.json
+python3 tools/soc_ir.py --out .tools/soc-ir/default.json --check
+```
 
-The default generated RTL review copy under `gen/projects/<project>/variants/default/`
-now selects its project and variant **from the validated canonical IR result**
-after the generated FlooNoC topology and typed IP contracts have passed
-pre-publication checks. The emitted `soc_top.sv`, its manifest and the
-existing default `gen/chip/` bytes are unchanged, so `make check-generated`
-continues to require exact parity. The emitter refuses an unknown IR schema,
-a nondefault build variant, a missing source-IR SHA or an unsafe project name.
+The topology-backed IR contains normalized subsystems, address apertures,
+buses, fabric declarations, network outputs and generated router/NI
+instances. Links use stable endpoint-derived identities. Its evidence
+labels describe source-generated topology and disclose missing elaboration.
+Repeated generation must be byte-identical. Foreign endpoints, duplicate
+physical routes, missing subsystems and invalid address apertures fail.
 
-This is a first **actual output consumer** of IR identity rather than a
-reimplementation of `full_chip_gen.py`. The main RTL pin/wiring generator
-still uses the existing source SoC and opt-in `regress.py` modes; arbitrary
-IP combinations and the selected combined variant remain unfinished.
+The atomic `make gen` pipeline validates the generated topology against this
+IR and typed IP/subsystem contracts before publishing the staged `gen/`
+tree. Unknown endpoints, missing instances, unsupported clock declarations
+and mismatched IP declarations leave the previous generated tree intact.
+The default review emitter also obtains its project and variant identity
+from the validated topology-backed IR. RTL wiring does not yet consume that
+graph's link records; the source normalization described above is the first
+full-chip emitter input migration.
+
+## Selected variants and remaining boundaries
+
+The default and combined Ethernet/DDR/PCIe review trees are generated under
+`gen/projects/xezim_soc_dv/variants/`. The combined tree has a portable
+compiler filelist and a separate `make check-generated-combined` replay
+against exact selected source bytes. It must not be confused with the
+separately cataloged `xezim_ethernet_cpu_ddr_pcie` project.
+
+Independent hardware build inputs, generic module/port wiring and migration
+of the remaining NoC/address/CSR/monitor emitters are tracked in
+[#165](https://github.com/r987r/xezim-hello-world/issues/165) and
+[#166](https://github.com/r987r/xezim-hello-world/issues/166). Source graphs
+and reproducible generated text do not establish the selected bit-level
+connectivity in [#46](https://github.com/r987r/xezim-hello-world/issues/46)
+or passive protocol evidence in
+[#152](https://github.com/r987r/xezim-hello-world/issues/152).

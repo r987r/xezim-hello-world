@@ -4,6 +4,8 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'toolchains/idma-constraints.txt'
+      - 'csr/requirements.txt'
       - '.github/workflows/slang-lint.yml'
       - '.github/actions/setup-bender/**'
       - 'toolchains/slang.env'
@@ -72,7 +74,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m pip install -r requirements.txt
-          python3 -m pip install 'mako==1.3.10' 'hjson==3.1.0' 'peakrdl>=1.5.0' 'peakrdl-rawheader>=0.2.8' 'peakrdl-cheader>=1.1.0'
+          python3 -m pip install -c toolchains/idma-constraints.txt 'mako==1.3.10' 'hjson==3.1.0' 'peakrdl>=1.5.0' 'peakrdl-rawheader>=0.2.8' 'peakrdl-cheader>=1.1.0'
           python3 tools/ip_fetch.py floonoc pulp_idma
           python3 -m pip install -e .tools/floonoc
           # CPU C-DMA variants are now auto-discovered by the lint inventory.

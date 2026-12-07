@@ -1,0 +1,6 @@
+# Preserve the compiler inputs qualified for the pinned upstream PULP iDMA.
+# Share compiler/regblock/cheader pins with the CSR generators.
+-c ../csr/requirements.txt
+peakrdl==1.5.0
+peakrdl-cli==1.5.0
+peakrdl-rawheader==0.2.9

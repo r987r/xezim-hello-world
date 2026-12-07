@@ -12,13 +12,14 @@ documentation, CI workflow, or generated diagram.
   hardware or protocol qualification.
 - When a scoped PR merges, check off only the milestone it actually delivered.
   Keep the broad parent issue open and list unverified steps explicitly.
-- Actual generated default RTL is now tracked in
-  `gen/projects/xezim_soc_dv/variants/default/rtl/soc_top.sv` and remains
-  owned by the atomic generator. The Ethernet+DDR+PCIe combined selected top
-  is **not** the default source; use exact source-archive verification and
-  [#184](https://github.com/r987r/xezim-hello-world/issues/184) for its
-  generator-owned check-in gate. Stage artifacts in `.tools/` rather than
-  claiming they are reproducible `gen/` output.
+- Generated default and Ethernet+DDR+PCIe selected RTL are tracked under
+  `gen/projects/xezim_soc_dv/variants/{default,ethernet-ddr-pcie}/` and
+  remain generator-owned. The combined top is **not** the default source;
+  preserve its exact selected source archive, portable compiler order and
+  `make check-generated-combined` replay. Keep run-specific review staging
+  in `.tools/`; never copy an arbitrary CI snapshot into `gen/`.
+  [#184](https://github.com/r987r/xezim-hello-world/issues/184) retains the
+  independent hardware-input and selected semantic/bit-proof gates.
 - Distinguish initial source/metadata verification from actual elaborated
   Port-to-net proof and independent passive AXI/TLP/GMII/DFI transfers;
   do not close [#46](https://github.com/r987r/xezim-hello-world/issues/46)
