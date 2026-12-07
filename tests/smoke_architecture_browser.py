@@ -275,11 +275,16 @@ def main():
         dims=driver.execute_script("""
             const panel=document.getElementById('arch-semantic-comparison');
             const table=panel.querySelector('.arch-semantic-scroll');
+            const paragraphs=[...document.querySelectorAll('#arch-historical-port-comparison > p')];
             return {right:panel.getBoundingClientRect().right, viewport:innerWidth,
-                    scroll:table.scrollWidth, client:table.clientWidth};
+                    scroll:table.scrollWidth, client:table.clientWidth,
+                    paragraphs:paragraphs.map(p=>({scroll:p.scrollWidth,client:p.clientWidth}))};
         """)
         assert dims["right"]<=dims["viewport"], "semantic evidence panel overflows mobile viewport"
         assert dims["scroll"]>dims["client"], "mobile semantic rows are not horizontally scrollable"
+        # The panel box can fit while a full commit SHA overflows its paragraph.
+        assert dims["paragraphs"], "missing semantic comparison introduction"
+        assert all(p["scroll"]<=p["client"] for p in dims["paragraphs"]), "semantic comparison introduction overflows on mobile"
         driver.save_screenshot(str(args.screenshots/"06-semantic-comparison-mobile.png"))
         if 'qualification' in record:
             dims = driver.execute_script("""
