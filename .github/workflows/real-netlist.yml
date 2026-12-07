@@ -4,6 +4,8 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'tools/hardware_build.py'
+      - 'config/hardware-builds.yaml'
       - '.github/workflows/real-netlist.yml'
       - 'tools/design_netlist.py'
       - 'tools/regress.py'

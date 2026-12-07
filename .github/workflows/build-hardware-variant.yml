@@ -8,6 +8,8 @@ on:
       - 'tools/build_hardware_variant.py'
       - 'config/selected-rtl-reference/cpu-dma/**'
       - 'tools/regress.py'
+      - 'tools/hardware_build.py'
+      - 'config/hardware-builds.yaml'
       - 'tools/stage_selected_rtl.py'
       - 'tests/test_build_hardware_variant.py'
       - '.github/workflows/build-hardware-variant.yml'

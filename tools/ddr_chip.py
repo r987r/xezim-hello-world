@@ -1,8 +1,8 @@
 """Build an opt-in source-true Memory0 DDR4 variant; leave checked-in gen/ unchanged.
 
 All controller artifacts are emitted from pinned upstream LiteDRAM, never an RTL
-copy or substitute AXI RAM. This module is called by the *existing* regression
-runner. Both Data and Config NoCs are regenerated from the same enlarged
+copy or substitute AXI RAM. The shared hardware build and existing regression
+runner call this module. Both Data and Config NoCs are regenerated from the same enlarged
 memory0.ctrl 16-KiB aperture and the original SoC YAML.
 """
 from __future__ import annotations

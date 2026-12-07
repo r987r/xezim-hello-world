@@ -285,8 +285,8 @@ def execute(cfg: Path, out: Path, readme: Path, check: bool = False) -> int:
         staging = Path(temporary) / "gen"
         staging.mkdir()
         readme_result = build(cfg, staging, readme)
-        # Named heavy combined hardware is emitted by the same selected
-        # regress.py/FlooGen/C RTL authority, but requires the optional
+        # Named heavy combined hardware uses the shared hardware-build
+        # input and FlooGen/C RTL emitters, but requires the optional
         # pinned DDR/PCIe toolchains. Ordinary default generation preserves
         # ONLY the specifically owned, fully hash-verified selected tree.
         # Unrecognized files or tampering fail; never silently drop work or

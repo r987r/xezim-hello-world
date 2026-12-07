@@ -125,6 +125,97 @@ class ExternalAdapterTests(unittest.TestCase):
         self.assertFalse(outfile.exists())
         self.assertFalse(sidecar.exists())
 
+    def prepare_parameter_fixture(self):
+        (self.root / "config/regression.yaml").write_text(
+            "schema_version: 1\ntests:\n  fake:\n    top: full_chip_tb\n    sources: noc\n")
+        (self.root / "fake.sv").write_text(
+            "module full_chip_tb; soc_top #(.DmaEnable(1'b1)) dut(); endmodule\n")
+        top = self.root / "selected/soc_top.sv"
+        top.parent.mkdir(parents=True)
+        top.write_text("module soc_top #(parameter bit ProbeEnable = 0, "
+                       "DmaEnable = 0, DmaTestMode = 0) (input logic clk); endmodule\n")
+        source_list = self.root / ".tools/regression/fake/sources.f"
+        source_list.write_text("fake.sv\nselected/soc_top.sv\n")
+        plan_path = source_list.with_name("plan.json")
+        plan = json.loads(plan_path.read_text())
+        plan.update(top="full_chip_tb", sources=["fake.sv", "selected/soc_top.sv"])
+        plan_path.write_text(json.dumps(plan))
+        return top, source_list, self.root / "out/hardware.json"
+
+    def test_selected_simulation_parameter_values_reach_hardware_export(self):
+        top, source_list, outfile = self.prepare_parameter_fixture()
+        expected = {"ProbeEnable": "1'b0", "DmaEnable": "1'b1", "DmaTestMode": "1'b0"}
+        queried = []
+
+        def run(argv, **kwargs):
+            self.assertEqual(argv[argv.index("-f") + 1], str(source_list))
+            if "--ast-json" in argv:
+                self.assertEqual(argv[argv.index("--top") + 1], "full_chip_tb")
+                scope = argv[argv.index("--scope") + 1]
+                self.assertTrue(scope.startswith("full_chip_tb.dut."))
+                name = scope.rsplit(".", 1)[1]
+                queried.append(name)
+                Path(argv[argv.index("--ast-json") + 1]).write_text(json.dumps({
+                    "name": name, "kind": "Parameter", "type": "bit",
+                    "value": expected[name], "isLocal": False, "isPort": True,
+                }))
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            self.assertEqual(argv[argv.index("--top") + 1], "soc_top")
+            self.assertEqual({a for a in argv if a.startswith("-G")},
+                             {f"-G{k}={v}" for k, v in expected.items()})
+            return subprocess.CompletedProcess(argv, 0, '[{"path":"soc_top"}]', "")
+
+        with patch("design_netlist.shutil.which", side_effect=lambda name: "/mock/" + name), \
+             patch("design_netlist.subprocess.run", side_effect=run):
+            result = design_netlist.analyze(self.root, "fake", "ports", outfile,
+                                            hardware_top="soc_top")
+        self.assertEqual(set(queried), set(expected))
+        self.assertEqual(result["parameter_overrides"], expected)
+        self.assertEqual(result["parameter_scope"], "selected_simulation_instance")
+        self.assertEqual(result["selected_parameter_source"]["instance"], "full_chip_tb.dut")
+        self.assertEqual(len(result["selected_parameter_source"]["queries"]), 3)
+        for query in result["selected_parameter_source"]["queries"]:
+            self.assertTrue((outfile.parent / query["output"]).is_file())
+
+    def test_missing_or_invalid_parameter_query_cannot_reuse_stale_graph(self):
+        _, _, outfile = self.prepare_parameter_fixture()
+        outfile.parent.mkdir()
+        for problem in ("tool_failure", "missing_ast", "wrong_symbol", "unknown_value"):
+            with self.subTest(problem=problem):
+                outfile.write_text('{"stale":true}')
+                sidecar = outfile.with_name(outfile.name + ".meta.json")
+                sidecar.write_text('{"stale":true}')
+
+                def run(argv, **kwargs):
+                    self.assertIn("--ast-json", argv)
+                    if problem == "tool_failure":
+                        return subprocess.CompletedProcess(argv, 1, "", "unresolved DUT parameter")
+                    if problem != "missing_ast":
+                        Path(argv[argv.index("--ast-json") + 1]).write_text(json.dumps({
+                            "name": "ProbeEnable", "kind": "Variable" if problem == "wrong_symbol" else "Parameter",
+                            "type": "bit", "value": "1'bx" if problem == "unknown_value" else "1'b0",
+                            "isLocal": False, "isPort": True,
+                        }))
+                    return subprocess.CompletedProcess(argv, 0, "", "")
+
+                with patch("design_netlist.shutil.which", return_value="/mock/slang-report"), \
+                     patch("design_netlist.subprocess.run", side_effect=run), \
+                     self.assertRaisesRegex(ValueError, "parameter"):
+                    design_netlist.analyze(self.root, "fake", "netlist", outfile,
+                                           hardware_top="soc_top")
+                self.assertFalse(outfile.exists())
+                self.assertFalse(sidecar.exists())
+
+    def test_changed_parameter_declaration_is_not_silently_dropped(self):
+        top, _, outfile = self.prepare_parameter_fixture()
+        top.write_text(top.read_text().replace("ProbeEnable = 0", "ProbeEnable = compute_default()"))
+        with patch("design_netlist.shutil.which", return_value="/mock/slang-report"), \
+             patch("design_netlist.subprocess.run") as run, \
+             self.assertRaisesRegex(ValueError, "parameter declaration"):
+            design_netlist.analyze(self.root, "fake", "netlist", outfile,
+                                   hardware_top="soc_top")
+        run.assert_not_called()
+
     def test_error_excerpt_preserves_first_real_elaboration_error_and_full_raw_log(self):
         outfile = self.root / "out/netlist.json"
         outfile.parent.mkdir(parents=True, exist_ok=True)

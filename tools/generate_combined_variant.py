@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Publish the ACTUAL selected combined RTL into a reproducible review tree.
 
-Uses the existing regress.py source preparation, selected-RTL provenance and
-pinned LiteDRAM/FlooGen. No second HDL or firmware emitter is introduced.
+Uses the authored hardware build through the shared source preparation,
+selected-RTL provenance and pinned LiteDRAM/FlooGen.
 This is an opt-in generator-owned source review step, not physical bit proof.
 """
 from __future__ import annotations
@@ -20,8 +20,10 @@ import tempfile
 import yaml
 
 try:
+    from .hardware_build import require_compatible_regression
     from .selected_rtl_provenance import verify_selected_archive
 except ImportError:
+    from hardware_build import require_compatible_regression
     from selected_rtl_provenance import verify_selected_archive
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -207,9 +209,7 @@ def emit(root: Path, folder: Path, *, runner=None, canonical_combined_files=Fals
         raise CombinedGenerationError("invalid canonical SoC project name")
     regression = yaml.safe_load((root / "config/regression.yaml").read_text())
     definition = regression["tests"][PROFILE]
-    if (definition.get("firmware_mode") != "ethernet_ddr_pcie"
-            or definition.get("top") != "full_chip_tb"):
-        raise CombinedGenerationError("combined RTL selection changed; source review required")
+    require_compatible_regression(definition, root=root)
     command = [sys.executable, str(root / "tools/regress.py"),
                PROFILE, "--stage", "files", "--fail-fast"]
     if runner is None:

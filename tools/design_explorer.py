@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 
 import yaml
 
@@ -461,6 +462,315 @@ def selected_variant_markdown(result: dict) -> str:
                       *top["diff_lines"]])
         if top["truncated"]:
             lines.append("TRUNCATED: see original archived generated RTL.")
+    return "\n".join(lines) + "\n"
+
+
+def elaborated_port_signatures(ports: dict) -> dict:
+    """Compare actual bit coverage, independently of graph replica/slice order.
+
+    A raw inventory can contain repeated identical Port records. Preserve its
+    direction and full bit set, but refuse partial overlaps and gaps instead
+    of treating a largest bound as a port-width proof.
+    """
+    if not isinstance(ports, dict) or not ports:
+        raise ValueError("missing elaborated port inventory")
+    result = {}
+    for path, signatures in sorted(ports.items()):
+        if not isinstance(path, str) or not path or not isinstance(signatures, list) or not signatures:
+            raise ValueError("malformed elaborated port signature")
+        ranges, directions = set(), set()
+        for row in signatures:
+            if (not isinstance(row, list) or len(row) != 3
+                    or row[0] not in ("In", "Out")
+                    or any(type(bit) is not int or bit < 0 for bit in row[1:])):
+                raise ValueError("invalid elaborated direction or bit bounds: " + path)
+            directions.add(row[0])
+            ranges.add(tuple(sorted(row[1:])))
+        if len(directions) != 1:
+            raise ValueError("conflicting elaborated port directions: " + path)
+        ordered = sorted(ranges)
+        for previous, current in zip(ordered, ordered[1:]):
+            if current[0] <= previous[1]:
+                raise ValueError("ambiguous overlapping elaborated port slices: " + path)
+            if current[0] != previous[1] + 1:
+                raise ValueError("incomplete elaborated port bit coverage: " + path)
+        result[path] = {"direction": next(iter(directions)),
+                        "bounds": [ordered[0][0], ordered[-1][1]],
+                        "width": ordered[-1][1] - ordered[0][0] + 1}
+    return result
+
+
+def _semantic_snapshot_digest(value: dict) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                    allow_nan=False).encode()).hexdigest()
+
+
+def elaborated_binding_key(binding: dict) -> str:
+    """Keep each protocol field distinct when endpoints share packed ports."""
+    key = binding["source"] + " -> " + binding["destination"]
+    if "field" in binding:
+        identity = [binding.get("protocol", ""), binding.get("channel", ""), binding["field"]]
+        if any(not isinstance(value, str) or not value for value in identity):
+            raise ValueError("missing semantic binding protocol field identity")
+        key += " [" + "/".join(identity) + "]"
+    return key
+
+
+def selected_csr_windows(configuration: dict) -> dict | None:
+    """Normalize only apertures explicitly declared in selected source bytes."""
+    planes = configuration.get("address_map", {})
+    if not isinstance(planes, dict) or "config" not in planes:
+        return None
+    rows = planes["config"]
+    if not isinstance(rows, list):
+        raise ValueError("invalid selected CSR aperture declarations")
+    result = {}
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("name"), str) or not row["name"]:
+            raise ValueError("missing selected CSR aperture identity")
+        if row["name"] in result:
+            raise ValueError("duplicate selected CSR aperture")
+        normalized = dict(row)
+        for field in ("base", "size"):
+            value = row.get(field)
+            if type(value) is not int and not isinstance(value, str):
+                raise ValueError("invalid selected CSR aperture " + field)
+            value = int(value, 0) if isinstance(value, str) else value
+            if value < 0 or (field == "size" and value == 0):
+                raise ValueError("invalid selected CSR aperture " + field)
+            normalized[field] = hex(value)
+        result[row["name"]] = normalized
+    return dict(sorted(result.items()))
+
+
+def validate_elaborated_snapshot(snapshot: dict, receipt: dict | None = None) -> dict:
+    """Validate a retained comparison projection without relabeling its source.
+
+    The digest makes projection changes reviewable. Only replay against the
+    original digest-checked ZIP re-establishes the original graph evidence.
+    A projection never attests the current checkout or an unrecorded variant.
+    """
+    if not isinstance(snapshot, dict) or snapshot.get("schema_version") != 1:
+        raise ValueError("invalid elaborated semantic snapshot")
+    body = {k: v for k, v in snapshot.items() if k != "snapshot_sha256"}
+    if snapshot.get("snapshot_sha256") != _semantic_snapshot_digest(body):
+        raise ValueError("elaborated semantic snapshot digest mismatch")
+    source = snapshot.get("source", {})
+    required = ("profile", "tested_head", "run_id", "attempt", "graph_sha256",
+                "filelist_sha256", "selected_rtl_manifest_sha256", "elaborated_top", "simulation_top")
+    if (not isinstance(source, dict) or any(key not in source for key in required)
+            or not re.fullmatch(r"[0-9a-f]{40}", str(source["tested_head"]))
+            or any(not re.fullmatch(r"[0-9a-f]{64}", str(source[key])) for key in
+                   ("graph_sha256", "filelist_sha256", "selected_rtl_manifest_sha256"))
+            or type(source["run_id"]) is not int or source["run_id"] <= 0
+            or type(source["attempt"]) is not int or source["attempt"] <= 0):
+        raise ValueError("missing selected elaboration source identity")
+    if receipt is not None and any(source[key] != receipt.get(key) for key in required):
+        raise ValueError("semantic snapshot belongs to another graph or selected run")
+    if (snapshot.get("evidence") not in ("selected_elaborated_ports_and_direct_bindings",
+                                         "selected_elaborated_ports_and_static_bindings")
+            or snapshot.get("runtime_traffic_observed") is not False
+            or snapshot.get("cdc_qualified") is not False):
+        raise ValueError("invalid elaborated comparison evidence tier")
+    parameters = snapshot.get("parameter_selection")
+    if not isinstance(parameters, dict):
+        raise ValueError("unrecognized or unverified elaboration parameter selection")
+    if parameters.get("scope") == "standalone_hardware_top_defaults":
+        if parameters.get("simulation_parameters_attested") is not False:
+            raise ValueError("unrecognized or unverified elaboration parameter selection")
+    elif parameters.get("scope") == "selected_simulation_instance":
+        origin, overrides = parameters.get("source", {}), parameters.get("overrides")
+        queries = parameters.get("queries")
+        if (parameters.get("simulation_parameters_attested") is not True
+                or not isinstance(origin, dict) or not isinstance(overrides, dict)
+                or not isinstance(queries, list) or any(not isinstance(q, dict) for q in queries)
+                or origin.get("evidence") != "elaborated_simulation_instance_parameters"
+                or origin.get("instance") != source["simulation_top"] + ".dut"
+                or origin.get("filelist_sha256") != source["filelist_sha256"]
+                or origin.get("parameters_sha256") != _semantic_snapshot_digest(overrides)
+                or any(value not in ("1'b0", "1'b1") for value in overrides.values())
+                or not all(re.fullmatch(r"[0-9a-f]{64}", str(origin.get(key)))
+                           for key in ("plan_sha256", "top_source_sha256"))
+                or len(queries) != len(overrides)
+                or {q.get("name") for q in queries} != set(overrides)
+                or any(not re.fullmatch(r"[0-9a-f]{64}", str(q.get("output_sha256"))) for q in queries)):
+            raise ValueError("unrecognized or unverified elaboration parameter selection")
+    else:
+        raise ValueError("unrecognized or unverified elaboration parameter selection")
+    if not isinstance(snapshot.get("ports"), dict) or not snapshot["ports"]:
+        raise ValueError("missing semantic port geometry")
+    for path, port in snapshot["ports"].items():
+        normalized = elaborated_port_signatures({path: [[port.get("direction"), *port.get("bounds", [])]]})
+        if normalized[path] != port or not path.startswith(source["elaborated_top"] + "."):
+            raise ValueError("invalid semantic port geometry or top")
+    for key in ("direct_bindings", "source_files", "source_locks"):
+        if not isinstance(snapshot.get(key), dict):
+            raise ValueError("missing elaborated semantic category: " + key)
+    for name, binding in snapshot["direct_bindings"].items():
+        if (not isinstance(binding, dict) or not isinstance(binding.get("source"), str)
+                or not isinstance(binding.get("destination"), str)
+                or name != elaborated_binding_key(binding)
+                or not all(type(binding.get(key)) is int and binding[key] > 0 for key in
+                           ("connected_bit_count", "source_port_width", "destination_port_width"))
+                or binding["connected_bit_count"] > min(binding["source_port_width"], binding["destination_port_width"])):
+            raise ValueError("invalid direct-binding geometry")
+        coordinates = ("source_slice", "destination_slice") if any(
+            key in binding for key in ("source_slice", "destination_slice")) else ("packed_slice",)
+        for key in coordinates:
+            bounds = binding.get(key)
+            if (not isinstance(bounds, list) or len(bounds) != 2
+                    or any(type(bit) is not int or bit < 0 for bit in bounds)
+                    or bounds[1] - bounds[0] + 1 != binding["connected_bit_count"]
+                    or (key != "packed_slice" and bounds[1] >= binding[key.replace("slice", "port_width")])):
+                raise ValueError("invalid direct-binding bit coordinates")
+        condition = binding.get("condition")
+        if binding.get("scope") == "conditional_structural_bit_identity_under_declared_guard":
+            if (not isinstance(condition, dict) or set(condition) != {"symbol", "bounds", "value"}
+                    or not isinstance(condition["symbol"], str)
+                    or not condition["symbol"].startswith(source["elaborated_top"] + ".")
+                    or not isinstance(condition["bounds"], list) or condition["bounds"] != [0, 0]
+                    or any(type(bit) is not int for bit in condition["bounds"])
+                    or type(condition["value"]) is not int or condition["value"] not in (0, 1)):
+                raise ValueError("invalid conditional-binding guard")
+        elif condition is not None:
+            raise ValueError("unconditional binding cannot assume a guard")
+    declarations = snapshot.get("declarations")
+    if not isinstance(declarations, dict) or declarations.get("status") not in ("available", "unavailable"):
+        raise ValueError("missing declared-config availability")
+    if declarations["status"] == "available":
+        if (declarations.get("evidence") not in ("hash_verified_base_configuration_not_selected_wiring",
+                                                "hash_verified_selected_configuration_not_wiring")
+                or not isinstance(declarations.get("configuration"), dict)
+                or not re.fullmatch(r"[0-9a-f]{64}", str(declarations.get("sha256")))):
+            raise ValueError("invalid source-declared configuration evidence")
+    for key in ("clock_reset_bindings", "csr_map", "csr_windows"):
+        value = snapshot.get(key)
+        if key == "csr_windows" and value is None:
+            continue  # Older snapshots did not retain selected configuration bytes.
+        if not isinstance(value, dict) or value.get("status") not in ("available", "unavailable"):
+            raise ValueError("missing comparison availability: " + key)
+        expected = {"clock_reset_bindings": "selected_clock_reset_dependencies_not_polarity_or_cdc_safety",
+                    "csr_map": "hash_verified_selected_csr_map_not_runtime_access",
+                    "csr_windows": "hash_verified_selected_csr_apertures_not_register_behavior"}[key]
+        if value["status"] == "available" and (value.get("evidence") != expected
+                or not isinstance(value.get("values"), dict) or (key != "csr_windows" and not value["values"])
+                or any(not isinstance(row, dict) for row in value["values"].values())):
+            raise ValueError("invalid comparison evidence tier: " + key)
+        if (key in ("csr_map", "csr_windows") and value["status"] == "available"
+                and not re.fullmatch(r"[0-9a-f]{64}", str(value.get("sha256")))):
+            raise ValueError("missing selected CSR digest")
+        if key == "csr_windows" and value["status"] == "available":
+            if (declarations.get("evidence") != "hash_verified_selected_configuration_not_wiring"
+                    or value["sha256"] != declarations["sha256"]
+                    or value["values"] != selected_csr_windows(declarations["configuration"])):
+                raise ValueError("CSR apertures differ from selected configuration evidence")
+    if "contract_scope" in snapshot:
+        scope = snapshot["contract_scope"]
+        if not isinstance(scope, dict) or any(not isinstance(scope.get(key), list) for key in
+                                              ("protocol_boundaries", "unverified_boundaries", "limitations")):
+            raise ValueError("invalid selected contract scope")
+    if "negative_controls" in snapshot:
+        negatives = snapshot["negative_controls"]
+        if (not isinstance(negatives, list) or not negatives
+                or any(not isinstance(row, dict) or row.get("rejected") is not True
+                       or row.get("scope") != "mutation_of_original_selected_edge_projection_not_RTL_reexport"
+                       or not all(isinstance(row.get(key), str) and row[key] for key in
+                                  ("name", "contract", "diagnostic")) for row in negatives)
+                or len({row["name"] for row in negatives}) != len(negatives)):
+            raise ValueError("invalid selected negative controls")
+    return snapshot
+
+
+def elaborated_variant_difference(before: dict, after: dict) -> dict:
+    """Semantic changes from two independently source-bound graph projections.
+
+    Graph node IDs, repeated Port replicas, check names and source order do
+    not identify hardware. Source-only declarations retain a separate tier.
+    """
+    before, after = validate_elaborated_snapshot(before), validate_elaborated_snapshot(after)
+    if before.get("project") != after.get("project") or before["source"]["elaborated_top"] != after["source"]["elaborated_top"]:
+        raise ValueError("comparison requires one project and elaborated top")
+    result = {"schema_version": 1, "project": before["project"],
+              "evidence": "historical_selected_elaboration_comparison_not_current_source_signoff",
+              "before": before["source"], "after": after["source"],
+              "runtime_traffic_observed": False, "cdc_qualified": False}
+    result["parameter_selection"] = {"before": before["parameter_selection"],
+                                      "after": after["parameter_selection"],
+                                      "matches_simulation_parameters": all(
+                                          item["parameter_selection"]["simulation_parameters_attested"]
+                                          for item in (before, after))}
+    if result["parameter_selection"]["matches_simulation_parameters"]:
+        result["parameter_selection"]["changes"] = _delta(
+            before["parameter_selection"]["overrides"], after["parameter_selection"]["overrides"])
+    for category in ("ports", "direct_bindings", "source_files", "source_locks"):
+        old, new = before[category], after[category]
+        delta = _compare_maps(old, new)
+        delta.update(before=old, after=new,
+                     unchanged=len(old.keys() & new.keys()) - len(delta["changed"]))
+        result[category] = delta
+    old, new = before["declarations"], after["declarations"]
+    result["declarations"] = ({"status": "available", "evidence": old["evidence"],
+        "changed": _delta(normalized_configuration(old["configuration"]),
+                          normalized_configuration(new["configuration"]))}
+        if old["status"] == new["status"] == "available" and old["evidence"] == new["evidence"] else
+        {"status": "unavailable", "before": old, "after": new})
+    for category in ("clock_reset_bindings", "csr_windows", "csr_map"):
+        unavailable = {"status": "unavailable", "reason": "selected source aperture bytes were not retained"}
+        old, new = before.get(category, unavailable), after.get(category, unavailable)
+        result[category] = ({"status": "available", "evidence": old["evidence"],
+                             **_compare_maps(old["values"], new["values"]),
+                             "before": old["values"], "after": new["values"],
+                             "unchanged": sum(old["values"][key] == new["values"][key]
+                                              for key in old["values"].keys() & new["values"].keys())}
+                            if old["status"] == new["status"] == "available" and old["evidence"] == new["evidence"]
+                            else {"status": "unavailable", "before": old, "after": new})
+    for category in ("contract_scope", "negative_controls"):
+        result[category] = {stage: snapshot.get(category) for stage, snapshot in
+                            (("before", before), ("after", after))}
+    return result
+
+
+def elaborated_variant_markdown(result: dict) -> str:
+    """The PR-readable companion to the same Explorer JSON comparison."""
+    if result.get("evidence") != "historical_selected_elaboration_comparison_not_current_source_signoff":
+        raise ValueError("invalid elaborated difference evidence tier")
+    lines = ["# Selected elaboration semantic comparison", "",
+             "Each side belongs to its recorded CI run and source inputs. "
+             "This is static evidence; current-source signoff, CDC safety and runtime traffic are not implied.", ""]
+    if not result["parameter_selection"]["matches_simulation_parameters"]:
+        lines += ["**Parameter scope:** standalone hardware-top defaults. The historical exports "
+                  "did not retain the selected simulation instance overrides, so this comparison "
+                  "does not qualify that simulation's parameterized DUT.", ""]
+    else:
+        lines += ["**Parameter scope:** compiler-evaluated selected simulation instances.", "",
+                  "Parameter changes: " + json.dumps(result["parameter_selection"]["changes"], sort_keys=True), ""]
+    for stage in ("before", "after"):
+        source = result[stage]
+        lines.append(f"- {stage}: {source['profile']} at `{source['tested_head']}`; "
+                     f"run {source['run_id']}, attempt {source['attempt']}; graph `{source['graph_sha256']}`")
+    for category in ("ports", "direct_bindings", "source_files", "source_locks"):
+        delta = result[category]
+        lines += ["", "## " + category.replace("_", " ").title(), "",
+                  f"{len(delta['added'])} added; {len(delta['removed'])} removed; "
+                  f"{len(delta['changed'])} changed; {delta['unchanged']} unchanged."]
+        for status in ("added", "removed"):
+            for key in delta[status]:
+                side = "after" if status == "added" else "before"
+                lines.append(f"- {status}: `{key}` — " + json.dumps(delta[side][key], sort_keys=True))
+        for key, changes in delta["changed"].items():
+            lines.append(f"- changed: `{key}` — " + json.dumps(changes, sort_keys=True))
+    for category in ("declarations", "clock_reset_bindings", "csr_windows", "csr_map"):
+        data = result[category]
+        lines += ["", "## " + category.replace("_", " ").title(), ""]
+        if data["status"] == "unavailable":
+            lines.append("UNAVAILABLE: the required source-bound evidence is absent from at least one selected artifact.")
+        else:
+            lines += ["Evidence: " + data["evidence"], json.dumps(data, sort_keys=True)]
+    for category in ("contract_scope", "negative_controls"):
+        lines += ["", "## " + category.replace("_", " ").title(), ""]
+        for stage, value in result[category].items():
+            lines += [stage + ": " + (json.dumps(value, sort_keys=True) if value is not None else
+                                      "UNAVAILABLE in the original selected artifact.")]
     return "\n".join(lines) + "\n"
 
 

@@ -3,6 +3,8 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'tools/hardware_build.py'
+      - 'config/hardware-builds.yaml'
       - 'toolchains/idma-constraints.txt'
       - 'csr/requirements.txt'
       - 'rtl/io/ethernet0/**'

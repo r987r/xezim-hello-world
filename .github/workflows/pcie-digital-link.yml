@@ -50,6 +50,7 @@ on:
       - 'tests/test_pcie_upstream_test_timing.py'
       - 'tests/test_pcie_native_pipe_capture.py'
       - 'config/regression.yaml'
+      - 'config/hardware-builds.yaml'
       - 'config/stimulus/tests.yaml'
       - 'dv/common/scenario.py'
       - 'dv/common/action_runtime.py'

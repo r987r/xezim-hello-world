@@ -47,30 +47,22 @@ class ReviewInputs:
     actual_manifest_sha256: str | None
 
 
-def project(root: Path, run_dir: Path, manifest: dict, plan: dict, *, read) -> ReviewInputs:
-    """Project only approved path relocations from a verified combined archive.
+def project_sources(root: Path, directory: Path, manifest: dict, plan: dict, *, read) -> ReviewInputs:
+    """Compare exact source bytes using only the approved output relocations.
 
-    `read` must return actual checkout-owned bytes matching the supplied digest.
-    It is only invoked for the actual filelist and known image-containing files.
-    The caller still verifies all source and copied SHA values before here.
+    Callers must verify their own original archive or generation manifest first.
+    This produces comparison coordinates only; it never creates a run identity.
     """
-    if (not run_dir.is_relative_to(root / ".tools/runs")
-            or manifest.get("profile") != PROFILE
+    if (not (directory.is_relative_to(root / ".tools/runs")
+             or directory.is_relative_to(root / ".tools/hardware-builds/ethernet-ddr-pcie"))
             or manifest.get("compiled_top") != "full_chip_tb"
-            or manifest.get("source_count") != 312
-            or manifest.get("network_filelists") != {}):
-        raise SourceProjectionError("unexpected combined reference input scope")
-    current = run_dir.relative_to(root).as_posix() + "/"
+            or manifest.get("source_count") != 312):
+        raise SourceProjectionError("unexpected combined source comparison scope")
+    current = directory.relative_to(root).as_posix() + "/"
     actual_bridge = current + BRIDGE
     top = current + "variant/soc_top.sv"
     if manifest.get("selected_soc_top") != top:
         raise SourceProjectionError("combined selected top is not producer-owned")
-    identity = plan.get("identity", {})
-    if (manifest.get("identity_sha256") != identity.get("identity_sha256")
-            or manifest.get("config_sha256") != identity.get("config_sha256")
-            or manifest.get("filelist_sha256") != identity.get("selection", {}).get("filelist_sha256")
-            or identity.get("config_sha256") != _canonical_sha(identity.get("selection", {}))):
-        raise SourceProjectionError("combined reference inputs do not belong to the actual identity")
     by_reference, rewritten = {}, {}
 
     def original(name):
@@ -78,7 +70,7 @@ def project(root: Path, run_dir: Path, manifest: dict, plan: dict, *, read) -> R
             reference = LEGACY_BRIDGE
         elif name.startswith(current):
             reference = SOURCE_ROOT + name[len(current):]
-        elif name.startswith((".tools/runs/", SOURCE_ROOT)) or name == LEGACY_BRIDGE:
+        elif name.startswith((".tools/runs/", ".tools/hardware-builds/", SOURCE_ROOT)) or name == LEGACY_BRIDGE:
             raise SourceProjectionError("combined inputs borrow a foreign run or retired producer")
         else:
             reference = name
@@ -139,6 +131,46 @@ def project(root: Path, run_dir: Path, manifest: dict, plan: dict, *, read) -> R
         raise SourceProjectionError("combined bridge does not have one compiler entry")
     reference_filelist = raw.replace(bridge_raw, LEGACY_BRIDGE.encode("ascii"))
     reference_filelist = reference_filelist.replace(current.encode("ascii"), SOURCE_ROOT.encode("ascii"))
+    reference = {
+        "compiled_top": manifest["compiled_top"], "source_count": manifest["source_count"],
+        "selected_soc_top": original(top), "source_sha256": sources,
+        "generated_sha256": generated, "filelist_sha256": digest(reference_filelist),
+        "include_headers_sha256": manifest["include_headers_sha256"],
+        "includes": plan.get("includes", []), "defines": plan.get("defines", []),
+        "args": plan.get("args", []),
+    }
+    return ReviewInputs(reference, reference_filelist, by_reference, rewritten,
+                        manifest.get("manifest_sha256"))
+
+
+def project(root: Path, run_dir: Path, manifest: dict, plan: dict, *, read) -> ReviewInputs:
+    """Project only approved path relocations from a verified combined archive.
+
+    `read` must return actual checkout-owned bytes matching the supplied digest.
+    It is only invoked for the actual filelist and known image-containing files.
+    The caller still verifies all source and copied SHA values before here.
+    """
+    if (not run_dir.is_relative_to(root / ".tools/runs")
+            or manifest.get("profile") != PROFILE
+            or manifest.get("compiled_top") != "full_chip_tb"
+            or manifest.get("source_count") != 312
+            or manifest.get("network_filelists") != {}):
+        raise SourceProjectionError("unexpected combined reference input scope")
+    current = run_dir.relative_to(root).as_posix() + "/"
+    actual_bridge = current + BRIDGE
+    top = current + "variant/soc_top.sv"
+    if manifest.get("selected_soc_top") != top:
+        raise SourceProjectionError("combined selected top is not producer-owned")
+    identity = plan.get("identity", {})
+    if (manifest.get("identity_sha256") != identity.get("identity_sha256")
+            or manifest.get("config_sha256") != identity.get("config_sha256")
+            or manifest.get("filelist_sha256") != identity.get("selection", {}).get("filelist_sha256")
+            or identity.get("config_sha256") != _canonical_sha(identity.get("selection", {}))):
+        raise SourceProjectionError("combined reference inputs do not belong to the actual identity")
+    inputs = project_sources(root, run_dir, manifest, plan, read=read)
+    sources = inputs.reference["source_sha256"]
+    generated = inputs.reference["generated_sha256"]
+    reference_filelist = inputs.reference_filelist
     filelist_sha = digest(reference_filelist)
     selection = {k: plan[k] for k in ("engine", "top", "source_target", "firmware_mode", "includes", "defines", "args")}
     selection.update({k: manifest[k] for k in ("include_headers_sha256", "network_filelists")})
@@ -147,11 +179,11 @@ def project(root: Path, run_dir: Path, manifest: dict, plan: dict, *, read) -> R
     reference = {k: manifest[k] for k in (
         "schema_version", "profile", "compiled_top", "source_count", "definition_sha256",
         "include_headers_sha256", "network_filelists", "includes", "defines", "args")}
-    reference.update(selected_soc_top=original(top), source_sha256=sources, generated_sha256=generated,
+    reference.update(selected_soc_top=inputs.reference["selected_soc_top"], source_sha256=sources, generated_sha256=generated,
                      config_sha256=selection["config_sha256"], filelist_sha256=filelist_sha,
                      compiler_input_sha256=_canonical_sha(selection))
-    return ReviewInputs(reference, reference_filelist, by_reference, rewritten,
-                        manifest.get("manifest_sha256"))
+    return ReviewInputs(reference, reference_filelist, inputs.canonical_by_reference,
+                        inputs.normalized_bytes, manifest.get("manifest_sha256"))
 
 def verified_files_archive(root: Path, directory: Path, definition: dict) -> tuple[Path, dict]:
     """Resolve and verify one explicit combined files invocation, never a mirror."""

@@ -5,13 +5,9 @@ schema_version: 1
 defaults:
   timeout_s: 180
 
+# Hardware compiler policy is authored independently of test definitions.
 upstream_noc:
-  targets: [rtl, cc_no_deprecated]
-  # The locked graph also contains uninstantiated SoC blocks. Preserve the
-  # existing standalone NoC subset and exclude the unsupported vendor pad.
-  exclude_paths:
-    - '/(idma|fpnew|fpu_div_sqrt_mvp|register_interface|obi|axi_stream|apb|common_verification)-[^/]+/'
-    - '/src/deprecated/pad_functional[.]sv'
+  hardware_input: config/hardware-builds.yaml
 
 tests:
   memory: &memory

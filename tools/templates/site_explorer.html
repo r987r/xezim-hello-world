@@ -55,6 +55,7 @@ __COMBINED_SOURCE_REVIEW__
     <a href="data/design-a-historical-ports.json">Top-level port comparison record (JSON)</a>
   </div>
   <p class="muted">Original ZIPs are listed on their CI runs while GitHub retains them. __HISTORICAL_PORT_EXPIRY__ Expiry does not change the recorded comparison.</p>
+  __HISTORICAL_SEMANTIC_COMPARISON__
 </details>
 __ARCH_COMPILER_PROVENANCE__
 <details id="arch-signals" class="arch-signal-panel">
@@ -120,6 +121,17 @@ __ARCH_COMPILER_PROVENANCE__
 .arch-signal-controls label{display:flex;flex-direction:column;gap:5px;min-width:180px}
 .arch-signal-controls select,.arch-signal-controls input{max-width:290px}
 .arch-signal-panel td{font-size:12px}.arch-signal-panel td:first-child{overflow-wrap:anywhere;max-width:320px}
+.arch-semantic-details{margin:14px 0;padding:10px;border:1px solid var(--line);border-radius:8px;min-width:0}
+.arch-semantic-details summary{font-size:14px;line-height:1.5;overflow-wrap:anywhere}
+.arch-semantic-details pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:350px;overflow:auto;font-size:12px}
+.arch-semantic-scroll{max-height:440px;max-width:100%;overflow:auto}
+.arch-semantic-scroll table{min-width:560px;table-layout:fixed;width:100%}
+.arch-semantic-scroll th,.arch-semantic-scroll td{font-size:12px;overflow-wrap:anywhere;white-space:normal;vertical-align:top}
+.arch-semantic-scroll th:first-child{width:34%}.arch-semantic-scroll th:last-child{width:12%}
+.arch-semantic-scroll code{white-space:normal;overflow-wrap:anywhere;font-size:11px}
+.arch-semantic-unavailable{padding:10px 12px;border-left:3px solid #b48b56;background:#1d2330;font-size:13px}
+.arch-semantic-pan{display:none;font-size:12px}
+@media(max-width:640px){.arch-semantic-pan{display:block}}
 @media(max-width:960px){.arch-layout{grid-template-columns:1fr}.arch-stage{min-height:440px}.arch-viewport{height:480px}.arch-inspector{padding:14px;display:block}.arch-crumbs{flex-basis:100%}}
 @media(max-width:650px){.arch-toolbar{gap:7px;padding:10px}.arch-toolbar label{font-size:11px}.arch-toolbar select{max-width:160px}.arch-viewport{height:450px}.arch-signal-panel{padding:12px}.arch-signal-controls label{min-width:140px;flex:1}.arch-signal-controls select{max-width:100%}}
 </style>

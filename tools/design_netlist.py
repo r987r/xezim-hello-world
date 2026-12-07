@@ -19,6 +19,111 @@ from selected_rtl_provenance import selected, public_fields
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _compiler_args(executable: str, top: str, source_list: Path) -> list[str]:
+    return [executable, "--timescale", "1ns/1ps", "--relax-enum-conversions",
+            "-Wno-error=multiple-always-assigns", "--top", top,
+            "-f", str(source_list)]
+
+
+def _sram_warnings(stderr: str) -> list[str]:
+    warnings = [line for line in stderr.splitlines()
+                if "[-Wmultiple-always-assigns]" in line]
+    if any(not re.search(
+            r"(?:^|\s)\.tools/floonoc/\.bender/git/checkouts/"
+            r"tech_cells_generic-[^/]+/src/rtl/tc_sram\.sv:[0-9]+:[0-9]+:"
+            r" warning:", line) for line in warnings):
+        raise ValueError("unexpected always_ff multi-driver warning outside pinned "
+                         "tech_cells_generic tc_sram")
+    return warnings
+
+
+def _hardware_parameters(root: Path, attested: dict, top_path: str,
+                         output: Path, report_binary: str) -> tuple[dict, dict]:
+    """Query the selected simulation instance's evaluated port parameters.
+
+    Only declaration names are read from the supported generated top header.
+    Slang evaluates values in the selected testbench's dut using its ORIGINAL filelist,
+    defines and parameter bindings. Neither defaults nor firmware mode names
+    substitute for the compiler's result. An unfamiliar header fails closed.
+    """
+    source = root / top_path
+    raw = source.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != attested["selected_source_sha256"][top_path]:
+        raise ValueError("selected hardware parameter source changed")
+    # The current emitter declares scalar bit parameters in its module header.
+    # Refuse a changed declaration syntax instead of silently dropping a new
+    # parameter that could select different generate blocks or wiring.
+    text = re.sub(r"//[^\n]*|/\*.*?\*/", "", raw.decode(), flags=re.S)
+    headers = list(re.finditer(r"\bmodule\s+soc_top\s*(.*?)\(\s*input\b", text, re.S))
+    if len(headers) != 1:
+        raise ValueError("unsupported selected hardware parameter declaration")
+    header = headers[0]
+    if re.search(r"\bparameter\b", text[header.end():]):
+        raise ValueError("unsupported selected hardware body parameter declaration")
+    declaration = header.group(1).strip()
+    if not declaration:
+        names = []
+    else:
+        match = re.fullmatch(r"#\s*\(\s*parameter\s+bit\s+(.+?)\s*\)\s*", declaration, re.S)
+        if match is None:
+            raise ValueError("unsupported selected hardware parameter declaration")
+        names = []
+        for item in match.group(1).split(","):
+            parameter = re.fullmatch(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:[01]|1'[bB][01])\s*", item)
+            if parameter is None or parameter.group(1) in names:
+                raise ValueError("unsupported selected hardware parameter declaration")
+            names.append(parameter.group(1))
+    parameter_source = {
+        "evidence": "elaborated_simulation_instance_parameters",
+        "instance": attested["top"] + ".dut",
+        "top_source": top_path,
+        "top_source_sha256": attested["selected_source_sha256"][top_path],
+        "filelist_sha256": attested["filelist_sha256"],
+        "plan_sha256": attested["plan_sha256"],
+        "queries": [],
+    }
+    if not names:
+        parameter_source["parameters_sha256"] = hashlib.sha256(b"{}").hexdigest()
+        return {}, parameter_source
+    executable = shutil.which(report_binary)
+    if not executable:
+        raise ValueError("slang-report required to preserve selected hardware parameters")
+    values = {}
+    for name in names:
+        report = output.with_name(output.name + ".parameter-" + name + ".json")
+        report.unlink(missing_ok=True)
+        command = _compiler_args(executable, attested["top"], attested["source_list"])
+        command += ["--ast-json", str(report), "--scope", parameter_source["instance"] + "." + name]
+        run = subprocess.run(command, cwd=root, capture_output=True, text=True,
+                             timeout=600, check=False)
+        log = report.with_name(report.name + ".stderr.log")
+        log.write_text(run.stderr, encoding="utf-8")
+        if run.returncode:
+            report.unlink(missing_ok=True)
+            raise ValueError(f"selected hardware parameter query failed for {name}; "
+                             f"raw diagnostics: {log}:\n{run.stderr[-4000:]}")
+        _sram_warnings(run.stderr)
+        try:
+            symbol = json.loads(report.read_text())
+        except (OSError, ValueError, UnicodeDecodeError) as exc:
+            raise ValueError("missing or invalid selected hardware parameter AST: " + name) from exc
+        if (not isinstance(symbol, dict) or symbol.get("kind") != "Parameter"
+                or symbol.get("name") != name or symbol.get("isLocal") is not False
+                or symbol.get("isPort") is not True or symbol.get("type") != "bit"
+                or symbol.get("value") not in ("1'b0", "1'b1", "0", "1")):
+            raise ValueError("unsupported selected hardware parameter value: " + name)
+        values[name] = "1'b1" if symbol["value"] in ("1'b1", "1") else "1'b0"
+        parameter_source["queries"].append({
+            "name": name, "command": command,
+            "output": report.name,
+            "output_sha256": hashlib.sha256(report.read_bytes()).hexdigest(),
+            "tool_diagnostics": run.stderr.splitlines(),
+        })
+    parameter_source["parameters_sha256"] = hashlib.sha256(json.dumps(
+        values, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return values, parameter_source
+
+
 def analyze(root: Path, profile: str, mode: str, output: Path,
             *, netlist_binary: str = "slang-netlist",
             report_binary: str = "slang-report", files_workspace: Path | None = None,
@@ -35,7 +140,8 @@ def analyze(root: Path, profile: str, mode: str, output: Path,
         # side effects and dozens of unrelated verification processes.
         # Export the *exact selected hardware* instead. Do not change
         # source closure, compiler-input hashes, top RTL, or invent ports.
-        if hardware_top != "soc_top" or attested["top"] != "full_chip_tb":
+        if (hardware_top != "soc_top"
+                or attested["top"] not in ("full_chip_tb", "full_chip_dma_tb")):
             raise ValueError("hardware-only export requires real full-chip selected top")
         selected_tops = [name for name in attested["selected_source_sha256"]
                          if name.endswith("/soc_top.sv")]
@@ -57,6 +163,10 @@ def analyze(root: Path, profile: str, mode: str, output: Path,
     for stale in (stdout_log, stderr_log, meta_path):
         if stale.exists():
             stale.unlink()
+    parameters, parameter_source = {}, None
+    if hardware_top is not None:
+        parameters, parameter_source = _hardware_parameters(
+            root, attested, selected_tops[0], output, report_binary)
     # Pinned third-party tech_cells_generic includes modules without local
     # timescale declarations. Slang requires a deterministic default in a
     # mixed-timescale compilation. This is an explicit compiler input, NOT
@@ -67,14 +177,11 @@ def analyze(root: Path, profile: str, mode: str, output: Path,
     # documented compiler compatibility option accepts that conversion only,
     # leaving missing ports, widths, source provenance and real elaboration
     # errors fatal. It is not a lint waiver or wire-connectivity verdict.
-    args = [executable, "--timescale", "1ns/1ps",
-            "--relax-enum-conversions",
-            # Pinned tech_cells_generic tc_sram uses overlapping whole-array
-            # reset and dynamic part-select writes. Slang diagnoses them
-            # as multiple always_ff drivers; retain a visible WARNING for
-            # this specific upstream source, never globally disable checks.
-            "-Wno-error=multiple-always-assigns",
-            "--top", elaborated_top, "-f", str(source_list)]
+    # Pinned tech_cells_generic tc_sram uses overlapping whole-array reset
+    # and dynamic part-select writes. Retain a visible WARNING for this
+    # specific upstream source and reject the diagnostic elsewhere.
+    args = _compiler_args(executable, elaborated_top, source_list)
+    args += [f"-G{name}={value}" for name, value in sorted(parameters.items())]
     if mode == "netlist":
         if hardware_top is not None:
             # Keep export resource usage bounded on hosted runners. This
@@ -103,16 +210,12 @@ def analyze(root: Path, profile: str, mode: str, output: Path,
     # The only tolerated downgraded always_ff diagnostic is from the pinned
     # generic upstream SRAM simulation model. A new project-owned or other
     # upstream instance must still fail closed; keep originals in metadata.
-    multi_driver_diags = [line for line in run.stderr.splitlines()
-                          if "[-Wmultiple-always-assigns]" in line]
-    if any(not re.search(
-            r"(?:^|\s)\.tools/floonoc/\.bender/git/checkouts/"
-            r"tech_cells_generic-[^/]+/src/rtl/tc_sram\.sv:[0-9]+:[0-9]+:"
-            r" warning:", line) for line in multi_driver_diags):
+    try:
+        multi_driver_diags = _sram_warnings(run.stderr)
+    except ValueError as exc:
         output.unlink(missing_ok=True)
         stderr_log.write_text(run.stderr, encoding="utf-8")
-        raise ValueError("unexpected always_ff multi-driver warning outside pinned "
-                         f"tech_cells_generic tc_sram; raw diagnostics: {stderr_log}")
+        raise ValueError(f"{exc}; raw diagnostics: {stderr_log}") from exc
     if mode != "netlist":
         output.write_text(run.stdout)
     if not output.is_file() or not output.stat().st_size:
@@ -125,10 +228,22 @@ def analyze(root: Path, profile: str, mode: str, output: Path,
     if not isinstance(report, (dict, list)):
         output.unlink()
         raise ValueError(f"{mode}: unexpected top-level output")
+    try:
+        unchanged = selected(root, profile, files_workspace=files_workspace) == attested
+    except ValueError:
+        output.unlink()
+        raise
+    if not unchanged:
+        output.unlink()
+        raise ValueError("selected compiler inputs changed during export")
     meta = {**public_fields(attested), "mode": mode,
             "elaborated_top": elaborated_top,
             "selected_simulation_top": attested["top"],
             "hardware_only_elaboration": hardware_top is not None,
+            "parameter_scope": ("selected_simulation_instance" if hardware_top
+                                else "selected_simulation_top"),
+            "parameter_overrides": parameters,
+            "selected_parameter_source": parameter_source,
             "output_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
             "evidence": "elaborated_slang_netlist_inputs_attested",
             "output": str(output), "command": args,

@@ -6,6 +6,7 @@ on:
     paths:
       - 'config/soc.yaml'
       - 'config/regression.yaml'
+      - 'config/hardware-builds.yaml'
       - 'config/interface_contracts.yaml'
       - 'config/ip.lock.yaml'
       - 'config/examples/**'
@@ -20,6 +21,7 @@ on:
       - 'tools/generate.py'
       - 'tools/interface_contracts.py'
       - 'tools/regress.py'
+      - 'tools/hardware_build.py'
       - 'tools/run_workspace.py'
       - 'tools/test_identity.py'
       - 'tests/test_run_workspace.py'

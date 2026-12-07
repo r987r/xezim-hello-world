@@ -34,6 +34,24 @@ def main():
         driver.get(args.page.resolve().as_uri())
         wait=WebDriverWait(driver,20)
         wait.until(lambda d:"SYSTEM-ON-CHIP" in d.find_element(By.ID,"arch-svg").text)
+        semantic=json.loads((args.page.resolve().parent/"data/design-a-semantic-diff.json").read_text())
+        driver.execute_script("document.getElementById('arch-historical-port-comparison').open=true")
+        rows=driver.find_elements(By.CSS_SELECTOR,'#arch-semantic-comparison table[data-semantic-category="ports"] tbody tr')
+        assert len(rows)==sum(len(semantic["ports"][key]) for key in ("added","removed","changed")), "missing actual port changes"
+        historical=driver.find_element(By.ID,"arch-historical-port-comparison")
+        links=[link.get_attribute("href") for link in historical.find_elements(By.CSS_SELECTOR,"a")]
+        for side in ("before","after"):
+            source=semantic[side]
+            assert any(f"/actions/runs/{source['run_id']}/attempts/{source['attempt']}" in link for link in links), "wrong semantic CI source"
+        if not semantic["parameter_selection"]["matches_simulation_parameters"]:
+            assert "standalone hardware-top defaults" in historical.text
+        driver.execute_script("""
+            document.querySelector('#arch-semantic-comparison table[data-semantic-category="direct_bindings"]')
+              .closest('details').open=true;
+        """)
+        bindings=driver.find_elements(By.CSS_SELECTOR,'#arch-semantic-comparison table[data-semantic-category="direct_bindings"] tbody tr')
+        assert len(bindings)==len(semantic["direct_bindings"]["before"].keys()|semantic["direct_bindings"]["after"].keys())
+        driver.execute_script("document.getElementById('arch-historical-port-comparison').open=false")
         directory=driver.find_element(By.ID,"arch-directory")
         directory_labels=directory.text
         for subsystem in ("compute0","compute1","memory0","pcie0","ethernet0"):
@@ -218,6 +236,20 @@ def main():
         # Verify mobile visibility of the same canonical generated SVG.
         # This is a browser layout test, not a second hand-authored image.
         driver.set_window_size(400,850)
+        driver.get(args.page.resolve().as_uri())
+        driver.execute_script("""
+            const d=document.getElementById('arch-historical-port-comparison');
+            d.open=true; d.scrollIntoView();
+        """)
+        dims=driver.execute_script("""
+            const panel=document.getElementById('arch-semantic-comparison');
+            const table=panel.querySelector('.arch-semantic-scroll');
+            return {right:panel.getBoundingClientRect().right, viewport:innerWidth,
+                    scroll:table.scrollWidth, client:table.clientWidth};
+        """)
+        assert dims["right"]<=dims["viewport"], "semantic evidence panel overflows mobile viewport"
+        assert dims["scroll"]>dims["client"], "mobile semantic rows are not horizontally scrollable"
+        driver.save_screenshot(str(args.screenshots/"06-semantic-comparison-mobile.png"))
         homepage=args.page.resolve().parent/"soc-overview.html"
         driver.get(homepage.as_uri())
         wait.until(lambda d:d.execute_script(

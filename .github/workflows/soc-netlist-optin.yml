@@ -7,6 +7,54 @@ on:
       - 'toolchains/idma-constraints.txt'
       - 'csr/requirements.txt'
       - '.github/workflows/soc-netlist-optin.yml'
+      - 'tools/soc_port_contract.py'
+      - 'tools/port_bit_evidence.py'
+      - 'tools/soc_netlist_negatives.py'
+      - 'tools/soc_dfi_inventory.py'
+      - 'tools/hardware_build.py'
+      - 'config/hardware-builds.yaml'
+      - 'tools/soc_netlist_ports.py'
+      - 'tools/real_netlist_contract.py'
+      - 'tools/signal_paths.py'
+      - 'tools/design_netlist.py'
+      - 'toolchains/patches/slang-netlist-port-coordinates.patch'
+      - 'tests/test_soc_port_contract.py'
+      - 'tests/test_port_bit_evidence.py'
+      - 'tests/test_soc_netlist_negatives.py'
+      - 'tests/test_soc_dfi_inventory.py'
+      - 'Bender.yml'
+      - 'Bender.lock'
+      - 'Makefile'
+      - 'config/**'
+      - 'gen/**'
+      - 'rtl/**'
+      - 'firmware/**'
+      - 'csr/**'
+      - 'toolchains/**'
+      - 'requirements.txt'
+      - 'tools/regress.py'
+      - 'tools/generate.py'
+      - 'tools/full_chip_gen.py'
+      - 'tools/soc_ir.py'
+      - 'tools/ddr_chip.py'
+      - 'tools/cpu_dma_firmware.py'
+      - 'tools/selected_rtl_provenance.py'
+      - 'tools/combined_source_projection.py'
+      - 'tools/generate_combined_variant.py'
+      - 'tools/generate_hardware.py'
+      - 'tools/ip_fetch.py'
+      - 'tools/test_identity.py'
+      - 'tools/historical_ports.py'
+      - 'tools/design_explorer.py'
+      - 'tools/publish_site.py'
+      - 'tools/compare_selected_elaboration.py'
+      - 'tools/selected_negative_replay.py'
+      - 'tools/templates/site_explorer.html'
+      - 'tests/test_compare_selected_elaboration.py'
+      - 'tests/test_selected_negative_replay.py'
+      - 'tests/test_selected_variant_diff.py'
+      - 'tests/smoke_architecture_browser.py'
+      - '.github/workflows/soc-netlist-ports.yml'
   workflow_dispatch:
 
 permissions: {contents: read}
@@ -18,7 +66,7 @@ concurrency:
 jobs:
   optin-source-and-ports:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 85
     steps:
       - uses: actions/checkout@v4
         with:
@@ -110,11 +158,20 @@ jobs:
           git -C .tools/slang-netlist-source checkout --detach "$exporter"
           test "$(git -C .tools/slang-netlist-source rev-parse HEAD)" = "$exporter"
           printf '%s\n' "$exporter" > .tools/connect46-optin/exporter-commit.txt
+          patch=toolchains/patches/slang-netlist-port-coordinates.patch
+          git -C .tools/slang-netlist-source apply --check "$PWD/$patch"
+          git -C .tools/slang-netlist-source apply "$PWD/$patch"
+          cp "$patch" .tools/connect46-optin/exporter.patch
+          sha256sum "$patch" > .tools/connect46-optin/exporter-patch.sha256
           cmake -S .tools/slang-netlist-source -B .tools/slang-netlist-build \
             -DCMAKE_BUILD_TYPE=Release -DBUILD_DOCS=OFF -DENABLE_PY_BINDINGS=OFF
-          cmake --build .tools/slang-netlist-build -j 2 --target slang-netlist
+          cmake --build .tools/slang-netlist-build -j 2 --target slang-netlist slang-report netlist_unittests
+          .tools/slang-netlist-build/tests/unit/netlist_unittests | tee .tools/connect46-optin/exporter-tests.log
+          ctest --test-dir .tools/slang-netlist-build --output-on-failure | tee .tools/connect46-optin/exporter-ctest.log
+          sha256sum .tools/slang-netlist-build/tools/driver/slang-netlist \
+            .tools/slang-netlist-build/tools/report/slang-report > .tools/connect46-optin/exporter-binaries.sha256
           test -x .tools/slang-netlist-build/tools/driver/slang-netlist
-      - name: Export and prove the two compute1 AXI-Lite bindings
+      - name: Export and prove generated selected port and clock/reset contracts
         timeout-minutes: 15
         shell: bash
         env:
@@ -126,33 +183,44 @@ jobs:
           python3 tools/design_netlist.py --profile chip-ethernet-ddr-pcie \
             --files-workspace "$FILES_WORKSPACE" --mode netlist --hardware-top soc_top \
             --slang-netlist "$PWD/.tools/slang-netlist-build/tools/driver/slang-netlist" \
+            --slang-report "$PWD/.tools/slang-netlist-build/tools/report/slang-report" \
             --output "$work/optin-graph.json" > "$work/export.log" 2>&1
-          python3 - <<'PY_CONTRACT'
-          import hashlib, json
-          from pathlib import Path
-
-          work = Path(".tools/connect46-optin")
-          spec = json.loads(Path("config/chip-boot-direct-port-contract.json").read_text())
-          spec["profile"] = "chip-ethernet-ddr-pcie"
-          spec["filelist_sha256"] = hashlib.sha256((work / "inputs/sources.f").read_bytes()).hexdigest()
-          (work / "optin-direct-contract.json").write_text(json.dumps(spec, indent=2) + "\n")
-          PY_CONTRACT
+          python3 tools/soc_port_contract.py --profile chip-ethernet-ddr-pcie \
+            --files-workspace "$FILES_WORKSPACE" \
+            --out "$work/optin-direct-contract.json" --archive-source-review "$work"
           python3 tools/soc_netlist_ports.py --profile chip-ethernet-ddr-pcie \
             --files-workspace "$FILES_WORKSPACE" --netlist "$work/optin-graph.json" \
             --meta "$work/optin-graph.json.meta.json" --contract "$work/optin-direct-contract.json" \
-            --out "$work/optin-direct-witness.json"
-          python3 - <<'PY_CHECK'
-          import json
-          from pathlib import Path
-
-          witness = json.loads(Path(".tools/connect46-optin/optin-direct-witness.json").read_text())
-          assert witness["elaborated_top"] == "soc_top"
-          assert witness["selected_simulation_top"] == "full_chip_tb"
-          assert witness["verified_direct_port_bindings"] == 2
-          assert {check["name"]: check["connected_bit_count"] for check in witness["checks"]} == {
-              "compute1_mux_to_cpu_noc_request": 111, "compute1_cpu_noc_to_mux_response": 41,
-          }
-          PY_CHECK
+            --out "$work/optin-direct-witness.json" --run-negatives
+      - name: Inventory actual selected internal DFI symbols with the paired frontend
+        timeout-minutes: 12
+        shell: bash
+        env:
+          FILES_WORKSPACE: ${{ steps.selected.outputs.workspace }}
+        run: |
+          set -euo pipefail
+          python3 tools/soc_dfi_inventory.py --profile chip-ethernet-ddr-pcie \
+            --files-workspace "$FILES_WORKSPACE" \
+            --netlist .tools/connect46-optin/optin-graph.json \
+            --meta .tools/connect46-optin/optin-graph.json.meta.json \
+            --witness .tools/connect46-optin/optin-direct-witness.json \
+            --slang-report "$PWD/.tools/slang-netlist-build/tools/report/slang-report" \
+            --out .tools/connect46-optin/dfi-symbol-inventory.json
+      - name: Re-export the selected foreign-clock negative without an approved crossing
+        timeout-minutes: 15
+        shell: bash
+        env:
+          FILES_WORKSPACE: ${{ steps.selected.outputs.workspace }}
+        run: |
+          set -euo pipefail
+          python3 tools/soc_netlist_negatives.py --profile chip-ethernet-ddr-pcie \
+            --files-workspace "$FILES_WORKSPACE" --cases cross_domain_clock \
+            --netlist .tools/connect46-optin/optin-graph.json \
+            --meta .tools/connect46-optin/optin-graph.json.meta.json \
+            --contract .tools/connect46-optin/optin-direct-contract.json \
+            --out .tools/connect46-optin/rtl-negatives \
+            --netlist-binary "$PWD/.tools/slang-netlist-build/tools/driver/slang-netlist" \
+            --report-binary "$PWD/.tools/slang-netlist-build/tools/report/slang-report"
       - name: Archive the independent opt-in graph, source identity and witness
         if: always()
         uses: actions/upload-artifact@v4
@@ -162,3 +230,63 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 14
+
+  selected-elaboration-comparison:
+    needs: optin-source-and-ports
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - name: Test original archive replay and semantic comparison
+        run: |
+          python3 -m pip install -r requirements.txt -r csr/requirements.txt
+          python3 -m unittest tests.test_compare_selected_elaboration tests.test_selected_negative_replay tests.test_selected_variant_diff -v
+      - name: Reprove both exact-head original graphs and all actual RTL negatives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SELECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 tools/compare_selected_elaboration.py --head "$SELECTED_HEAD" \
+            --output .tools/selected-comparison --wait-seconds 1800
+      - name: Prepare existing Explorer source and CSR views
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/csrgen.py --out .tools/csr-verified --variant cold_boot
+          source toolchains/slang.env
+          mkdir -p .tools/slang .tools/bin
+          curl --fail --location --silent --show-error --retry 3 --output ".tools/slang/$SLANG_ARCHIVE" "$SLANG_URL"
+          printf '%s  %s\n' "$SLANG_SHA256" ".tools/slang/$SLANG_ARCHIVE" | sha256sum --check
+          tar -xzf ".tools/slang/$SLANG_ARCHIVE" -C .tools/slang
+          candidate="$(find .tools/slang -type f -name slang -print -quit)"
+          test -n "$candidate"
+          cp "$candidate" .tools/bin/slang
+          chmod +x .tools/bin/slang
+          python3 tools/rtl_instance_parser.py --slang .tools/bin/slang --output .tools/rtl-architecture.json
+      - name: Render the same selected comparison inside the existing Explorer
+        run: |
+          python3 tools/publish_site.py --output .tools/selected-comparison/site \
+            --comparison-record .tools/selected-comparison/comparison-record.json
+      - name: Check actual rows, original run links and mobile scrolling in Chromium
+        run: |
+          python3 -m pip install 'selenium==4.38.0'
+          python3 tests/smoke_architecture_browser.py \
+            --page .tools/selected-comparison/site/explorer.html \
+            --screenshots .tools/selected-comparison/screenshots
+      - name: Retain compact original-run review and existing Explorer preview
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selected-elaboration-comparison-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tools/selected-comparison/
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 30
