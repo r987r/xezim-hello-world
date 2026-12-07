@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Versioned source-declared SoC graph: one input contract for future emitters.
+"""Canonical source receipts, a resolved NoC build plan and a review graph.
 
-This initial #165 adapter normalizes CURRENT soc.yaml and current generated
-NoC topology, without replacing pinned RTL emitters or claiming elaboration.
+compile_build_ir resolves supported typed NoC ports, links, routes and native
+profiles before FlooNoC/super-NoC emission. compile_ir remains the independent
+post-generation source/topology review projection. Neither is an elaboration
+or traffic claim; selected physical-port proofs remain separately attested.
 No behavioral SRAM/HBM model is silently promoted to controller RTL.
 """
 from __future__ import annotations
@@ -11,7 +13,9 @@ import argparse
 import copy
 import hashlib
 import json
+import math
 from pathlib import Path
+import re
 
 import yaml
 
@@ -19,6 +23,8 @@ from socgen import integer, validate as validate_soc
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = 1
+BUILD_KIND = "resolved_noc_build"
+BUILD_LOCK_FILES = ("config/ip.lock.yaml", "Bender.yml", "Bender.lock")
 
 
 class SocIRError(ValueError):
@@ -159,6 +165,134 @@ def emitter_config(source_ir: dict) -> dict:
     if compile_source_ir(cfg) != source_ir:
         raise SocIRError("source IR round-trip mismatch")
     return cfg
+
+
+def load_source_locks(root: Path = ROOT) -> dict:
+    """Hash the existing source-policy inputs; never synthesize lock values."""
+    locks = {}
+    for name in BUILD_LOCK_FILES:
+        path = root / name
+        if path.is_symlink() or not path.is_file():
+            raise SocIRError("missing/non-regular build source lock: " + name)
+        locks[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return locks
+
+
+def _build_locks(locks) -> dict:
+    if (not isinstance(locks, dict) or set(locks) != set(BUILD_LOCK_FILES)
+            or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
+                   for value in locks.values())):
+        raise SocIRError("build source locks require the exact named SHA256 inputs")
+    return copy.deepcopy(locks)
+
+
+def compile_build_ir(soc, knobs, *, variant="default", locks=None) -> dict:
+    """Resolve the supported NoC plan before invoking any output emitter.
+
+    Source and emission order remain separate. The plan identifies hardware
+    selection and native profile inputs, with no test, simulator, seed or run
+    path. It is a source contract, not an elaborated or runtime proof. Explicit
+    locks are hash receipts supplied by the caller; emitters compare them to
+    the current checkout before using the plan.
+    """
+    from noc_plan import resolved
+
+    if not isinstance(variant, str) or not re.fullmatch(r"[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*", variant):
+        raise SocIRError("invalid named hardware variant")
+    if not isinstance(knobs, dict):
+        raise SocIRError("build IR requires interface contracts")
+    source_ir = compile_source_ir(soc)
+    config = emitter_config(source_ir)
+    body = {
+        "schema_version": 1, "kind": BUILD_KIND,
+        "project": source_ir["project"], "variant": variant,
+        "source_ir": source_ir,
+        "interface_contracts": copy.deepcopy(knobs),
+        "interface_contracts_sha256": digest(knobs),
+        "source_locks": _build_locks(load_source_locks() if locks is None else locks),
+        **resolved(config, knobs),
+        "evidence": "resolved_source_noc_plan_not_elaborated_connectivity",
+        "scope": "supported_noc_ports_links_routes_and_native_parameters",
+    }
+    return {**body, "build_ir_sha256": digest(body)}
+
+
+def validate_build_ir(build_ir, soc=None, knobs=None) -> dict:
+    """Replay a self-contained plan and optionally bind caller inputs.
+
+    This is deliberately independent of local files. Live consumers separately
+    compare source_locks with load_source_locks(their_checkout).
+    """
+    if (not isinstance(build_ir, dict) or build_ir.get("kind") != BUILD_KIND
+            or build_ir.get("schema_version") != 1):
+        raise SocIRError("unsupported hardware build IR")
+    body = {key: value for key, value in build_ir.items() if key != "build_ir_sha256"}
+    if build_ir.get("build_ir_sha256") != digest(body):
+        raise SocIRError("hardware build IR digest mismatch")
+    source = build_ir.get("source_ir")
+    config = emitter_config(source)
+    if soc is not None and compile_source_ir(soc) != source:
+        raise SocIRError("hardware build IR differs from selected SoC input")
+    contracts = build_ir.get("interface_contracts")
+    if knobs is not None and knobs != contracts:
+        raise SocIRError("hardware build IR differs from selected interface contracts")
+    expected = compile_build_ir(config, contracts, variant=build_ir.get("variant"),
+                                locks=build_ir.get("source_locks"))
+    if expected != build_ir:
+        raise SocIRError("hardware build IR differs from resolved typed NoC plan")
+    return expected
+
+
+def validate_generated_nocs(build_ir, noc_root: Path) -> dict:
+    """Bind actual FlooGen outputs to the same plan before downstream use."""
+    plan = validate_build_ir(build_ir)
+    if plan["source_locks"] != load_source_locks():
+        raise SocIRError("hardware build source locks differ from current checkout")
+    def regular(relative):
+        path = noc_root / relative
+        if (not path.is_file() or path.is_symlink()
+                or any(parent.is_symlink() for parent in path.parents if parent != noc_root)
+                or not path.resolve().is_relative_to(noc_root.resolve())):
+            raise SocIRError("missing/non-regular generated FlooNoC source: " + relative)
+        return path
+
+    manifest_path = regular("manifest.json")
+    manifest = json.loads(manifest_path.read_text())
+    pin = yaml.safe_load((ROOT / "config/ip.lock.yaml").read_text())["third_party"]["floonoc"]["commit"]
+    if (manifest.get("generator") != "upstream FlooGen"
+            or manifest.get("generator_commit") != pin):
+        raise SocIRError("generated FlooNoC source pin differs from current checkout")
+    networks = manifest.get("networks")
+    profiles = plan["noc_profiles"]
+    if not isinstance(networks, dict) or set(networks) != set(profiles):
+        raise SocIRError("generated FlooNoC inventory differs from hardware build IR")
+    configs = {}
+    for name, profile in sorted(profiles.items()):
+        selected = networks[name]
+        config_name = profile["path"] + "/floogen.yaml"
+        module = "floo_xezim_" + name + "_noc"
+        expected_fields = {
+            "subdirectory": profile["path"], "plane": profile["plane"],
+            "config": config_name, "top_module": module,
+            "top": profile["path"] + "/" + module + ".sv",
+            "package": profile["path"] + "/" + module + "_pkg.sv",
+            "routers": math.prod(profile["config"]["routers"][0]["array"]),
+            "native_parameters": profile["native_parameters"],
+            "endpoint_count": len(profile["config"]["endpoints"]),
+            "network_interfaces_with_native_knobs": len(profile["config"]["endpoints"]),
+            "status": "real_upstream_structural_RTL",
+        }
+        for field, expected in expected_fields.items():
+            if not isinstance(selected, dict) or selected.get(field) != expected:
+                raise SocIRError(f"generated FlooNoC {field} differs from hardware build IR: {name}")
+        config_path = regular(config_name)
+        regular(expected_fields["top"])
+        regular(expected_fields["package"])
+        config = yaml.safe_load(config_path.read_text())
+        if config != profile["config"]:
+            raise SocIRError("generated FlooGen profile differs from hardware build IR: " + name)
+        configs[name] = config
+    return {"manifest": manifest, "configs": configs}
 
 
 def compile_ir(soc: dict, topology: dict) -> dict:

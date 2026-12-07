@@ -4,6 +4,7 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'tools/noc_plan.py'
       - 'config/soc.yaml'
       - 'config/interface_contracts.yaml'
       - 'tools/soc_ir.py'
