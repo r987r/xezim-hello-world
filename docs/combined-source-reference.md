@@ -37,8 +37,11 @@ projection check. The original complete compiler-input SHA from #194
 is preserved as a historical reference, **not** silently required to match
 later, variable DDR RTL.
 
-A separate deterministic LiteDRAM generation/equivalence gate is required
-before #184 signoff. The source checker never upgrades source matching to
+The current combined generation gate separately compares the selected
+LiteDRAM bytes with the generator-owned review tree, as described in
+[hardware variant builds](build-hardware-variant.md). The historical
+311-source projection remains an additional anchor; it does not replace that
+complete replay. The source checker never upgrades source matching to
 elaboration, real DFI transactions, or physical DDR4 PHY proof.
 
 Local selected source preparation (with locked Bender/FlooGen/LiteDRAM/LLVM):
@@ -60,19 +63,19 @@ The fast unit workflow tests failures on selected top, NoC, firmware, DDR,
 missing compiler inputs and provenance. The existing combined RTL workflow
 then exercises the actual checked selected hardware.
 
-## Not satisfied yet
+## Relationship to generated RTL and remaining proof
 
-- This historical source lock is **not** the generator-owned
-  `gen/projects/xezim_soc_dv/variants/ethernet-ddr-pcie/` output promised in
-  #184. That requires changing the one atomic `tools/generate.py` pipeline to
-  produce the actual selected generated RTL and complete source closure
-  deterministically, with `make gen` / `make check-generated` and stale
-  cleanup on the same output. Do not commit a snapshot from this CI artifact.
-- The absolute `.tools/regression/.../variant/flash.hex` and `bootrom.hex`
-  references inside the selected SystemVerilog are still build-scoped.
-  A generator-owned review copy must specify a deterministic, supported
-  image path transformation and compile-byte equivalence; renaming a file
-  without checking SystemVerilog references is not valid.
+- This historical source lock is separate from the current generator-owned
+  `gen/projects/xezim_soc_dv/variants/ethernet-ddr-pcie/` output. The existing
+  `make gen-combined` target regenerates that review tree, and
+  `make check-generated-combined` checks its complete contents against fresh
+  selected source. Default generation validates and preserves the owned
+  combined subtree without invoking its heavy toolchain.
+- Selected run SystemVerilog still has run-specific firmware image paths.
+  The combined publisher transforms only the known image references into
+  portable `gen/projects/` paths, records original and published hashes,
+  and rejects unknown temporary references. CI separately elaborates that
+  portable compiler filelist; no artifact snapshot is copied by hand.
 - A passing selected source SHA check is **not** selected netlist/port-bit
   connectivity (#46), physical DDR/PCIe PHY evidence, accepted passive protocol
   transfer, or a new test-independent generic IP/SoC emitter (#165/#166).

@@ -3,6 +3,8 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'toolchains/idma-constraints.txt'
+      - 'csr/requirements.txt'
       - 'tools/build_hardware_variant.py'
       - 'config/selected-rtl-reference/cpu-dma/**'
       - 'tools/regress.py'
@@ -36,7 +38,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       - name: Install existing CPU/iDMA source preparation tools
         run: |
-          python3 -m pip install -r requirements.txt -r csr/requirements.txt \
+          python3 -m pip install -c toolchains/idma-constraints.txt -r requirements.txt -r csr/requirements.txt \
             'mako==1.3.10' 'hjson==3.1.0' 'peakrdl>=1.5.0' 'peakrdl-rawheader>=0.2.8'
           python3 tools/ip_fetch.py floonoc pulp_idma
           python3 -m pip install -e .tools/floonoc

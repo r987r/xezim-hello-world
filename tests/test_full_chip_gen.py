@@ -67,6 +67,20 @@ class FullChipTests(unittest.TestCase):
             self.assertEqual(len(chip['memory_models']),2)
             self.assertNotIn('$readmemh',top)  # SRAM initialization cannot be hidden in top wiring
 
+    def test_full_chip_canonical_source_ir_preserves_tracked_rtl(self):
+        from unittest.mock import patch
+        from soc_ir import compile_source_ir
+        meta = json.loads((ROOT / "gen/supernoc/manifest.json").read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            with patch.object(full_chip_gen, "compile_source_ir",
+                              wraps=compile_source_ir) as compile_source:
+                full_chip_gen.emit(self.cfg, meta, ROOT / "gen/noc/floonoc", out)
+            compile_source.assert_called_once_with(self.cfg)
+            for name in ("soc_top.sv", "full_chip_tb.sv", "firmware.json"):
+                self.assertEqual((out / name).read_bytes(),
+                                 (ROOT / "gen/chip" / name).read_bytes(), name)
+
     def test_peakrdl_reset_opt_in_is_isolated_and_keeps_real_cpu_noc(self):
         meta=json.loads((ROOT/'gen/supernoc/manifest.json').read_text())
         with tempfile.TemporaryDirectory() as tmp:

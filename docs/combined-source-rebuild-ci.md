@@ -17,10 +17,11 @@ workspace to runtime evidence. Portable Verilator lint and the original
 combined chip compile and passive evidence checks run separately.
 
 A passing source replay establishes that *that exact CI checkout* can
-regenerate the selected source inputs with pinned tools. It is not by
-itself a protocol PASS or a checked-in combined `gen/projects` output;
-the existing live combined simulation gate is still required and #184
-must still teach the atomic generator to own selected combined outputs.
+regenerate the selected source inputs with pinned tools. The generator-owned
+combined `gen/projects` tree is checked against this replay, while the
+existing live combined simulation gate separately establishes protocol
+results. Independent hardware inputs and selected semantic/bit proof remain
+under #184; source replay alone does not close the issue.
 The CI archive of verified review source is available to inspect after
 a successful or failed run, with provenance preserved even when test
 execution later fails.

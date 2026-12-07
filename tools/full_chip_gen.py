@@ -8,6 +8,7 @@ subsystem from the same endpoint graph; physical DRAM controllers remain pending
 import json
 from pathlib import Path
 import chip_bootgen
+from soc_ir import compile_source_ir, emitter_config
 import pcie_chip
 import pcie_outbound
 from test_flow_codec import sv_event
@@ -84,6 +85,9 @@ def emit(cfg, noc_manifest, noc_root, out, *, cpu0_run_hook=None,
         raise ValueError('outbound PCIe requires real CPU/iDMA and host PCIe variant')
     if pcie_host_mode:
         cfg = pcie_chip.host_variant_config(cfg)
+    # Consume canonical source values for every selected full-chip build.
+    # Preserve legacy ABI/port ordering through the shared IR compatibility boundary.
+    cfg = emitter_config(compile_source_ir(cfg))
     ethernet = [s for s in cfg['subsystems'] if s['type']=='peripheral' and
                 s.get('ip')=='ethernet_queue_mac']
     if ethernet_mode and len(ethernet)!=1:
