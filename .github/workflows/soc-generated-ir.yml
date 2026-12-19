@@ -4,6 +4,19 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'tools/noc_plan.py'
+      - 'tools/subsystem_plugin_contract.py'
+      - 'tools/full_chip_gen.py'
+      - 'tools/floonoc_gen.py'
+      - 'tools/supernoc_gen.py'
+      - 'tests/test_soc_ir.py'
+      - 'tests/test_soc_ip_compose.py'
+      - 'tests/test_subsystem_plugin_contract.py'
+      - 'tests/test_full_chip_gen.py'
+      - 'tests/test_floonoc_gen.py'
+      - 'tests/test_supernoc_gen.py'
+      - 'config/projects/**'
+      - 'config/interface_contracts.yaml'
       - 'tools/generate.py'
       - 'tools/soc_ir.py'
       - 'tools/soc_ip_compose.py'
@@ -26,6 +39,6 @@ jobs:
         with: {python-version: '3.12'}
       - run: python3 -m pip install 'PyYAML==6.0.3'
       - name: Validate generated default topology against canonical IR and IP contract
-        run: python3 -m unittest tests.test_generated_ir_gate tests.test_soc_ir tests.test_soc_ip_compose -v
-      - name: Confirm Python build graph unchanged
-        run: python3 -m py_compile tools/generate.py tools/soc_ir.py tools/soc_ip_compose.py
+        run: python3 -m unittest tests.test_soc_ir tests.test_generated_ir_gate tests.test_soc_ip_compose tests.test_subsystem_plugin_contract tests.test_full_chip_gen tests.test_floonoc_gen tests.test_supernoc_gen -v
+      - name: Confirm typed generator Python syntax
+        run: python3 -m py_compile tools/generate.py tools/noc_plan.py tools/soc_ir.py tools/soc_ip_compose.py tools/subsystem_plugin_contract.py tools/full_chip_gen.py tools/floonoc_gen.py tools/supernoc_gen.py

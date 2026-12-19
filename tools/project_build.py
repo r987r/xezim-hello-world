@@ -44,6 +44,14 @@ def generate_one(root: Path, project: dict, output: Path, *,
     soc = yaml.safe_load(config.read_text())
     if soc.get("name") != project["id"]:
         raise ValueError("source does not belong to requested project")
+    if full_chip:
+        import soc_ir
+        if image_prefix is None:
+            raise ValueError("full-chip selected output requires final image path")
+        knobs = yaml.safe_load(
+            (root / "config/interface_contracts.yaml").read_text())
+        build_ir = soc_ir.compile_build_ir(
+            soc, knobs, locks=soc_ir.load_source_locks(root))
     output.mkdir(parents=True, exist_ok=True)
     (output / SENTINEL).write_text(project["id"] + "\n")
     socgen.run(config, output / "memory")
@@ -52,17 +60,14 @@ def generate_one(root: Path, project: dict, output: Path, *,
         import floonoc_gen
         import full_chip_gen
         import supernoc_gen
-        if image_prefix is None:
-            raise ValueError("full-chip selected output requires final image path")
-        knobs = yaml.safe_load(
-            (root / "config/interface_contracts.yaml").read_text())
         noc_root = output / "noc/floonoc"
-        floonoc_gen.generate_all(soc, knobs, noc_root)
+        floonoc_gen.generate_all(soc, knobs, noc_root, build_ir=build_ir)
         noc_manifest = supernoc_gen.emit(
-            soc, noc_root, output / "supernoc/supernoc_tb.sv")
+            soc, noc_root, output / "supernoc/supernoc_tb.sv", build_ir=build_ir)
         full_chip_gen.emit(
             soc, noc_manifest, noc_root, output / "chip",
-            image_prefix=image_prefix)
+            image_prefix=image_prefix, build_ir=build_ir)
+        (output / "hardware-plan.json").write_bytes(soc_ir.encoded(build_ir))
     # Hardware generation alone cannot imply a simulation or traffic PASS.
     record = {
         "schema_version": 1,

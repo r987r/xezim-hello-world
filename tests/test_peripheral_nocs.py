@@ -99,18 +99,10 @@ class PeripheralFabricTest(unittest.TestCase):
                 socgen.validate(c)
 
     def test_shared_wrapper_links_both_global_planes(self):
-        nets = floonoc_gen.profiles(self.cfg, self.knobs)
+        from tests.test_supernoc_gen import write_profile_fixture
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            manifest = {}
-            for name, entry in nets.items():
-                loc = root / entry["path"] / "floogen.yaml"
-                loc.parent.mkdir(parents=True, exist_ok=True)
-                loc.write_text(yaml.safe_dump(entry["config"]))
-                manifest[name] = {"config":loc.relative_to(root).as_posix(),
-                                  "top_module":f"floo_xezim_{name}_noc",
-                                  "plane":entry["plane"]}
-            (root / "manifest.json").write_text(json.dumps({"networks":manifest}))
+            write_profile_fixture(root, self.cfg, self.knobs)
             out = root / "supernoc" / "supernoc_tb.sv"
             out.parent.mkdir(exist_ok=True)
             meta = supernoc_gen.emit(self.cfg, root, out)

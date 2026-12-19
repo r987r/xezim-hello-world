@@ -8,6 +8,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -167,6 +168,21 @@ class HardwareBuildTests(unittest.TestCase):
         (self.output / "result.json").write_text('{"status":"PASS"}\n')
         with self.assertRaisesRegex(ValueError, "regression evidence"):
             generate_hardware.verify_generation(self.root, self.output)
+
+    def test_source_resolver_rejects_stale_noc_geometry(self):
+        # Keep all real network names and RTL files intact. A changed native
+        # protocol width must fail before the source resolver can compile it.
+        noc_root = self.root / "gen/noc/floonoc"
+        shutil.copytree(ROOT / "gen/noc/floonoc", noc_root)
+        with mock.patch.object(hardware_build, "ROOT", self.root):
+            networks = hardware_build.noc_contracts()
+            entry = networks["global_data"]
+            path = noc_root / entry["config"]
+            profile = yaml.safe_load(path.read_text())
+            profile["protocols"][0]["id_width"] += 1
+            path.write_text(yaml.safe_dump(profile))
+            with self.assertRaisesRegex(ValueError, "profile|config"):
+                hardware_build.noc_contracts()
 
 
 if __name__ == "__main__":

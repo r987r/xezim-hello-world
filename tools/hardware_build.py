@@ -123,18 +123,18 @@ def parse_filelist(text):
 
 
 def noc_contracts():
-    import floonoc_gen
+    import soc_ir
     cfg = yaml.safe_load((ROOT/'config/soc.yaml').read_text())
     knobs = yaml.safe_load((ROOT/'config/interface_contracts.yaml').read_text())
     root = ROOT/'gen/noc/floonoc'
-    networks = json.loads((root/'manifest.json').read_text())['networks']
-    expected = floonoc_gen.profiles(cfg, knobs)
-    if set(networks) != set(expected) or not networks:
-        raise ValueError('NoC manifest does not match configured network names')
+    build_ir = soc_ir.compile_build_ir(
+        cfg, knobs, locks=soc_ir.load_source_locks(ROOT))
+    generated = soc_ir.validate_generated_nocs(build_ir, root)
+    networks = generated['manifest']['networks']
     for name, entry in networks.items():
         top = (root/entry['top']).read_text()
         pkg = (root/entry['package']).read_text()
-        profile = yaml.safe_load((root/entry['config']).read_text())
+        profile = generated['configs'][name]
         count = entry['network_interfaces_with_native_knobs']
         dest = sum(bool(e.get('sbr_port_protocol')) for e in profile['endpoints'])
         src = sum(bool(e.get('mgr_port_protocol')) for e in profile['endpoints'])
@@ -224,6 +224,34 @@ def include_runtime_noc(sources, networks, root):
     sources += [str(root/entry['top']) for _, entry in sorted(networks.items())]
 
 
+def peripheral_sources(kind: str) -> list[str]:
+    """Expand a registered implementation through existing pinned providers.
+
+    The implementation owns local glue and provider order. The existing
+    provider owns its upstream pin and module list; Bender still owns the
+    surrounding compiler order and dependency closure.
+    """
+    from soc_ip_compose import implementation
+    contract = implementation(kind)
+    sources = [str(ROOT / name) for name in contract.local_sources]
+    for provider in contract.source_providers:
+        if provider == 'verilog_ethernet':
+            if str(ROOT) not in sys.path:
+                sys.path.insert(0, str(ROOT))
+            from dv.ethernet0.run_mac_gmii import fetch_pinned
+            for directory, metadata in fetch_pinned().values():
+                sources += [str(directory / name) for name in metadata['modules']]
+        elif provider == 'verilog_axi_dma':
+            sources += [str(ROOT / '.tools/verilog_axi/rtl' / name)
+                        for name in ('axi_dma_rd.v', 'axi_dma_wr.v')]
+        else:
+            raise ValueError(f'{kind}: unregistered source provider {provider}')
+    for source in sources:
+        if not Path(source).is_file():
+            raise ValueError(f'{kind}: missing registered implementation source: {source}')
+    return sources
+
+
 def compose_combined(out, sources, *, build=None):
     build = load_build() if build is None else build
     # Compose the three real opt-in source closures in one variant. In
@@ -233,15 +261,15 @@ def compose_combined(out, sources, *, build=None):
         sys.path.insert(0, str(ROOT))
     import ddr_chip
     from cpu_dma_firmware import prepare as prepare_cpu_firmware
-    from dv.ethernet0.run_mac_gmii import fetch_pinned
     from dv.pcie0.run_rtl_smoke import source_contract
     from dv.pcie0.prepare_rtl import assert_iverilog_clean
     cfg = yaml.safe_load((ROOT/build['soc_config']).read_text())
-    info = ddr_chip.prepare(cfg, out)
+    info = ddr_chip.prepare(cfg, out, variant_name=COMBINED)
     variant = out / 'variant'
     prepare_cpu_firmware(info['variant_cfg'], info['noc_manifest'],
                          info['noc_root'], variant,
                          **build['firmware_options'],
+                         build_ir=info['build_ir'],
                          ddr_wb_base=info['wb_base'],
                          ddr_wb_adr_bits=info['wb_bits'])
     generated_root = ROOT/'gen/chip'
@@ -251,19 +279,7 @@ def compose_combined(out, sources, *, build=None):
                and Path(filename).name in replacements else filename
                for filename in sources]
     sources = ddr_chip.source_closure(sources, info)
-    eth_rtl = ROOT/'rtl/io/ethernet0'
-    sources += [str(eth_rtl/name) for name in (
-        'ethernet0_axi_mvp.sv','ethernet0_mvp.v','ethernet0_rx_mvp.v',
-        'ethernet0_tx_mvp.v','ethernet0_rx_gmii_stager.v',
-        'ethernet0_mac_gmii.v','ethernet_rx_frame_stager.v',
-        'ethernet_rx_queue_engine.v','ethernet_queue_ctrl.sv',
-        'ethernet_rx_desc_fetch.v','ethernet_rx_dma.v',
-        'ethernet_tx_dma.v','ethernet_cq_axi_writer.v',
-        'ethernet_queue_axi_regs.sv')]
-    for directory,meta in fetch_pinned().values():
-        sources += [str(directory/name) for name in meta['modules']]
-    sources += [str(ROOT/'.tools/verilog_axi/rtl'/name)
-                for name in ('axi_dma_rd.v','axi_dma_wr.v')]
+    sources += peripheral_sources('ethernet_queue_mac')
     vendor_pin = source_contract()
     try:
         from .combined_runtime_provenance import BRIDGE

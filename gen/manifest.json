@@ -74,6 +74,7 @@
     "supernoc/manifest.json": "12b02d236a715b478807e48f69bb0406ef9210696008248302c5f7f2f1dee20d",
     "supernoc/soc_noc.sv": "d32b9ef1590313fc05965ed83aae522b9bd9a13481bfc6e52b20f9f296181b63",
     "supernoc/supernoc_tb.sv": "824e6c760851f155d8025722d9328f2ae93a5b7111132aec0688eb5d1dd79d36",
+    "verification/hardware-plan.json": "c9eec3320719ef1ad3918ea97467cd01ec033c22ffc04f4a997b085db3a594c1",
     "verification/plan.json": "1a6491efc7e4224e4dd848caa1503d9b663677e88801e5f34357a92c7a3c9b4d",
     "verification/routes.json": "b3422dcb7d7550ab7db1614af7569b5abbbfd15c1f038060394eab8f9b697c71"
   },

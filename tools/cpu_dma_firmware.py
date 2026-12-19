@@ -212,8 +212,17 @@ def prepare(cfg, noc_manifest, noc_root, output: Path, *, pcie_host_mode=False,
             ethernet_cpu_mode=False, real_ddr_mode=False, ddr_wb_base=0, ddr_wb_adr_bits=30,
             scenario_mode=False, combined_mode=False, pcie_outbound_mode=False,
             scenario_seed=None, scenario_source=None,
-            pcie_endpoint_frontdoor=False, image_prefix=None):
+            pcie_endpoint_frontdoor=False, image_prefix=None, build_ir=None):
     from tools import full_chip_gen
+    # A supplied hardware plan describes the input before the existing
+    # PCIe flash-slot overlay. Carry that same input to the chip emitter,
+    # which applies the overlay once at its own compatibility boundary.
+    chip_cfg = cfg
+    if build_ir is not None:
+        from soc_ir import validate_build_ir, validate_generated_nocs
+        knobs = yaml.safe_load((ROOT / 'config/interface_contracts.yaml').read_text())
+        validate_build_ir(build_ir, soc=chip_cfg, knobs=knobs)
+        validate_generated_nocs(build_ir, noc_root)
     # Source-only generator builds in an isolated temporary directory, but
     # the synthesized ROM/flash filenames must be stable repository-relative
     # paths. The default selected regression retains its original behavior.
@@ -253,7 +262,8 @@ def prepare(cfg, noc_manifest, noc_root, output: Path, *, pcie_host_mode=False,
     else:
         action_count = 0
     # Normal generated gen/chip outputs remain byte-for-byte unchanged.
-    manifest = full_chip_gen.emit(cfg, noc_manifest, noc_root, output,
+    manifest = full_chip_gen.emit(chip_cfg if build_ir is not None else cfg,
+                                  noc_manifest, noc_root, output,
                                   cpu0_run_hook=fw["hook"],
                                   image_prefix=image_prefix, cpu_dma_mode=True,
                                   pcie_host_mode=pcie_host_mode,
@@ -262,7 +272,8 @@ def prepare(cfg, noc_manifest, noc_root, output: Path, *, pcie_host_mode=False,
                                   ethernet_cpu_mode=ethernet_cpu_mode,
                                   real_ddr_mode=real_ddr_mode,
                                   ddr_wb_base=ddr_wb_base, ddr_wb_adr_bits=ddr_wb_adr_bits,
-                                  scenario_action_count=action_count)
+                                  scenario_action_count=action_count,
+                                  build_ir=build_ir)
     image = output / "flash.hex"
     additional = [f"@{HOOK_OFFSET // 8:x}"]
     blob = fw["data"]

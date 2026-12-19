@@ -67,19 +67,71 @@ class FullChipTests(unittest.TestCase):
             self.assertEqual(len(chip['memory_models']),2)
             self.assertNotIn('$readmemh',top)  # SRAM initialization cannot be hidden in top wiring
 
-    def test_full_chip_canonical_source_ir_preserves_tracked_rtl(self):
-        from unittest.mock import patch
-        from soc_ir import compile_source_ir
+    def test_full_chip_resolved_build_ir_preserves_tracked_rtl(self):
+        from soc_ir import compile_build_ir
         meta = json.loads((ROOT / "gen/supernoc/manifest.json").read_text())
+        knobs = yaml.safe_load((ROOT / "config/interface_contracts.yaml").read_text())
+        plan = compile_build_ir(self.cfg, knobs)
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
-            with patch.object(full_chip_gen, "compile_source_ir",
-                              wraps=compile_source_ir) as compile_source:
-                full_chip_gen.emit(self.cfg, meta, ROOT / "gen/noc/floonoc", out)
-            compile_source.assert_called_once_with(self.cfg)
-            for name in ("soc_top.sv", "full_chip_tb.sv", "firmware.json"):
-                self.assertEqual((out / name).read_bytes(),
-                                 (ROOT / "gen/chip" / name).read_bytes(), name)
+            full_chip_gen.emit(self.cfg, meta, ROOT / "gen/noc/floonoc", out,
+                               build_ir=plan)
+            for path in sorted(out.iterdir()):
+                self.assertEqual(path.read_bytes(),
+                                 (ROOT / "gen/chip" / path.name).read_bytes(), path.name)
+
+    def test_invalid_component_bindings_fail_before_any_output(self):
+        from soc_ir import compile_build_ir
+        knobs = yaml.safe_load((ROOT / "config/interface_contracts.yaml").read_text())
+        original = json.loads((ROOT / "gen/supernoc/manifest.json").read_text())
+        for mutation in ("missing_port", "id_width", "stale_route", "duplicate_owner",
+                         "unknown_ip", "bad_dma", "cpu_adapter", "missing_live_ddr",
+                         "clock", "changed_plan"):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as tmp:
+                cfg, meta = copy.deepcopy(self.cfg), copy.deepcopy(original)
+                options = {}
+                plan = compile_build_ir(cfg, knobs)
+                if mutation == "missing_port":
+                    meta["masters"].pop()
+                elif mutation == "id_width":
+                    meta["masters"][1]["id_width"] += 1
+                elif mutation == "stale_route":
+                    meta["slaves"][0]["regions"][0]["base"] += 0x10000
+                elif mutation == "duplicate_owner":
+                    meta["slaves"].append(copy.deepcopy(meta["slaves"][0]))
+                elif mutation == "unknown_ip":
+                    cfg["subsystems"][3]["ip"] = "unregistered"
+                    plan = compile_build_ir(cfg, knobs)
+                elif mutation == "bad_dma":
+                    cfg["subsystem_types"]["compute"]["dma_parameters"]["buffer_depth"] = 0
+                    plan = compile_build_ir(cfg, knobs)
+                elif mutation == "cpu_adapter":
+                    cfg["subsystems"][0]["cpu"].update(bus="wishbone", adapter="serv_wishbone")
+                    plan = compile_build_ir(cfg, knobs)
+                elif mutation == "missing_live_ddr":
+                    for target in cfg["memory_targets"]:
+                        if target["name"] == "memory0.ddr0":
+                            target["name"] = "memory0.ddr_other"
+                    for region in cfg["address_map"]["data"]:
+                        if region["name"] == "memory0.ddr0":
+                            region["name"] = "memory0.ddr_other"
+                    for output in cfg["networks"]["global_data"]["outputs"]:
+                        if output["target"] == "memory0.ddr0":
+                            output["target"] = "memory0.ddr_other"
+                    plan = compile_build_ir(cfg, knobs)
+                    options = {"real_ddr_mode": True, "cpu_dma_mode": True,
+                               "cpu0_run_hook": 0x20001000}
+                elif mutation == "clock":
+                    plan["noc_ports"][0]["clock"] = "other"
+                else:
+                    cfg["boot"]["flash_slot_stride"] = 512
+                out = Path(tmp) / "chip"
+                reason = {"cpu_adapter": "CPU native bus/adapter",
+                          "missing_live_ddr": "exactly one supported memory0.ddr0"}.get(mutation, ".")
+                with self.assertRaisesRegex(ValueError, reason):
+                    full_chip_gen.emit(cfg, meta, ROOT / "gen/noc/floonoc", out,
+                                       build_ir=plan, **options)
+                self.assertFalse(out.exists(), mutation)
 
     def test_peakrdl_reset_opt_in_is_isolated_and_keeps_real_cpu_noc(self):
         meta=json.loads((ROOT/'gen/supernoc/manifest.json').read_text())

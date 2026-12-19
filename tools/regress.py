@@ -323,7 +323,6 @@ def select_ethernet_variant(test, out, sources):
     if str(ROOT) not in sys.path:
         sys.path.insert(0,str(ROOT))
     from full_chip_gen import emit as emit_chip
-    from dv.ethernet0.run_mac_gmii import fetch_pinned
     cfg = yaml.safe_load((ROOT/'config/soc.yaml').read_text())
     noc_manifest = json.loads((ROOT/'gen/supernoc/manifest.json').read_text())
     variant = out/'variant'
@@ -341,19 +340,7 @@ def select_ethernet_variant(test, out, sources):
              if Path(filename).parent==generated_root and
              Path(filename).name in replacements else filename
              for filename in sources]
-    eth_rtl=ROOT/'rtl/io/ethernet0'
-    sources += [str(eth_rtl/name) for name in (
-        'ethernet0_axi_mvp.sv','ethernet0_mvp.v','ethernet0_rx_mvp.v',
-        'ethernet0_tx_mvp.v','ethernet0_rx_gmii_stager.v',
-        'ethernet0_mac_gmii.v','ethernet_rx_frame_stager.v',
-        'ethernet_rx_queue_engine.v','ethernet_queue_ctrl.sv',
-        'ethernet_rx_desc_fetch.v','ethernet_rx_dma.v',
-        'ethernet_tx_dma.v','ethernet_cq_axi_writer.v',
-        'ethernet_queue_axi_regs.sv')]
-    for directory,meta in fetch_pinned().values():
-        sources += [str(directory/name) for name in meta['modules']]
-    sources += [str(ROOT/'.tools/verilog_axi/rtl'/name)
-                for name in ('axi_dma_rd.v','axi_dma_wr.v')]
+    sources += hardware_build.peripheral_sources('ethernet_queue_mac')
     return sources
 
 
@@ -486,6 +473,7 @@ def select_ddr_variant(out, sources):
     variant = out / 'variant'
     prepare_cpu_dma(info['variant_cfg'], info['noc_manifest'], info['noc_root'],
                     variant, real_ddr_mode=True,
+                    build_ir=info['build_ir'],
                     ddr_wb_base=info['wb_base'], ddr_wb_adr_bits=info['wb_bits'])
     generated_root = ROOT/'gen/chip'
     replacements = {'soc_top.sv', 'full_chip_tb.sv'}

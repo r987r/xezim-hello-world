@@ -3,7 +3,7 @@ name: PCIe0 integrated real bridge and generated local FlooNoC
 on:
   pull_request:
     branches: [main]
-    paths: ['toolchains/idma-constraints.txt', 'csr/requirements.txt', 'dv/pcie0/**', 'tests/test_pcie*', 'tests/test_protocol_report.py', 'tools/protocol_report.py', 'tools/pcie_latency_report.py', 'tools/axi_report.py', 'tools/regress.py', 'tools/hardware_build.py', 'tools/full_chip_gen.py', 'tools/chip_bootgen.py', 'tools/pcie_chip.py', 'tools/cpu_dma_firmware.py', 'rtl/adapters/pcie_requester_axi_regs.sv', 'dv/pcie_link/endpoint_prelink_ctrl.sv', 'config/regression.yaml', 'config/hardware-builds.yaml', 'sw/common/test_flow.h', 'sw/dma/tests/cpu_dma_run.c', 'tests/test_test_flow*', 'tools/test_flow*', '.github/workflows/pcie0-integrated.yml']
+    paths: ['tools/noc_plan.py', 'tools/soc_ir.py', 'tools/soc_ip_compose.py', 'tools/subsystem_plugin_contract.py', 'toolchains/idma-constraints.txt', 'csr/requirements.txt', 'dv/pcie0/**', 'tests/test_pcie*', 'tests/test_protocol_report.py', 'tools/protocol_report.py', 'tools/pcie_latency_report.py', 'tools/axi_report.py', 'tools/regress.py', 'tools/hardware_build.py', 'tools/full_chip_gen.py', 'tools/chip_bootgen.py', 'tools/pcie_chip.py', 'tools/cpu_dma_firmware.py', 'rtl/adapters/pcie_requester_axi_regs.sv', 'dv/pcie_link/endpoint_prelink_ctrl.sv', 'config/regression.yaml', 'config/hardware-builds.yaml', 'sw/common/test_flow.h', 'sw/dma/tests/cpu_dma_run.c', 'tests/test_test_flow*', 'tools/test_flow*', '.github/workflows/pcie0-integrated.yml']
   workflow_dispatch:
 
 permissions: {contents: read}

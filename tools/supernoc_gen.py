@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 import yaml
 
+from soc_ir import compile_build_ir, emitter_config, validate_build_ir, validate_generated_nocs
+
 ROOT = Path(__file__).resolve().parents[1]
 
 AW_FIELDS = {"id":"id", "addr":"addr", "len":"len", "size":"size",
@@ -17,39 +19,21 @@ W_FIELDS = {"data":"data", "strb":"strb", "last":"last"}
 B_FIELDS = {"id":"id", "resp":"resp"}
 R_FIELDS = {"id":"id", "data":"data", "resp":"resp", "last":"last"}
 
-def emit(soc, noc_root, dest):
-    manifest = json.loads((noc_root/"manifest.json").read_text())["networks"]
-    confs = {n:yaml.safe_load((noc_root/m["config"]).read_text())
-             for n,m in sorted(manifest.items())}
-    eps = {n:{e["name"]:e for e in c["endpoints"]} for n,c in confs.items()}
-    computes = [x["name"] for x in soc["subsystems"] if x["type"]=="compute"]
-    peripheral = [x["name"] for x in soc["subsystems"] if x["type"]=="peripheral"]
-    memory = next(x["name"] for x in soc["subsystems"] if x["type"]=="memory")
-    links=[]
-    direct = soc["networks"].get("direct_data")
-    for c in computes + peripheral:
-        if direct is None:
-            links.extend([
-                ((c+"_local_data","global_out"),("global_data",c)),
-                (("global_data",c+"_sram"),(c+"_local_data","global_in")),
-            ])
-        links.extend([
-            ((c+"_local_config","global_out"),("global_config",c)),
-            (("global_config",c+"_regs"),(c+"_local_config","global_in")),
-        ])
-    if direct is None:
-        for output in soc["networks"]["global_data"]["outputs"]:
-            links.append((("global_data",output["name"]),(memory+"_local_data",output["name"])))
+def emit(soc, noc_root, dest, *, build_ir=None):
+    if build_ir is None:
+        knobs = yaml.safe_load((ROOT / "config/interface_contracts.yaml").read_text())
+        plan = compile_build_ir(soc, knobs)
     else:
-        for link in direct["links"]:
-            a, b = link["endpoints"]
-            for source, target in ((a,b),(b,a)):
-                noc = "direct_" + link["name"] + "_" + source + "_to_" + target
-                links.extend([
-                    ((source+"_local_data","to_"+target),(noc,"ingress")),
-                    ((noc,"egress"),(target+"_local_data","from_"+source)),
-                ])
-    links.append((("global_config",memory+"_regs"),(memory+"_local_config","global_in")))
+        plan = validate_build_ir(build_ir, soc=soc)
+    selected = validate_generated_nocs(plan, noc_root)
+    manifest = selected["manifest"]["networks"]
+    confs = selected["configs"]
+    soc = emitter_config(plan["source_ir"])
+    eps = {n: {e["name"]: e for e in c["endpoints"]} for n, c in confs.items()}
+    links = [((row["from"]["network"], row["from"]["endpoint"]),
+              (row["to"]["network"], row["to"]["endpoint"]))
+             for row in plan["noc_links"]]
+    paired = {endpoint for edge in links for endpoint in edge}
 
     def role(k):
         return "in" if eps[k[0]][k[1]].get("mgr_port_protocol") else "out"
@@ -60,47 +44,6 @@ def emit(soc, noc_root, dest):
         return next(p for p in confs[n]["protocols"] if p["name"]==name)
     def sig(k,rr):
         return "noc_"+k[0]+"_"+k[1]+"_"+rr
-    paired=set()
-    for a,b in links:
-        if role(a)!="out" or role(b)!="in" or a in paired or b in paired:
-            raise ValueError("invalid or duplicated link "+str((a,b)))
-        paired.update((a,b))
-        for key in ("addr_width","data_width","id_width","user_width"):
-            if spec(a)[key]!=spec(b)[key]:
-                raise ValueError(f"AXI {key} mismatch {a}={spec(a)[key]} vs {b}={spec(b)[key]}")
-    connected_nocs = ["global_config"]
-    if direct is None:
-        connected_nocs.append("global_data")
-    else:
-        connected_nocs.extend(n for n in eps if n.startswith("direct_"))
-    for n in connected_nocs:
-        if any((n,p) not in paired for p in eps[n]):
-            raise ValueError("NoC dangling port "+n)
-
-    onward = dict(links)
-
-    def trace_route(start, address):
-        current, path, seen = start, [], set()
-        while current not in seen:
-            seen.add(current)
-            network = current[0]
-            path.append(network)
-            matches = []
-            for endpoint, config in eps[network].items():
-                regions = config.get("addr_range", [])
-                if isinstance(regions, dict):
-                    regions = [regions]
-                if any(int(r["base"]) <= address < int(r["base"]) + int(r["size"])
-                       for r in regions):
-                    matches.append((network, endpoint))
-            if len(matches) != 1:
-                raise ValueError(f"missing/ambiguous NoC decode {network} @ {address:x}")
-            target = matches[0]
-            if target not in onward:
-                return "s_" + target[0] + "_" + target[1], path
-            current = onward[target]
-        raise ValueError(f"cyclic NoC route from {start} @ {address:x}")
-
     sources = ["`timescale 1ns/1ps", "// Generated by tools/supernoc_gen.py: only AXI port flattening.",
                "// No router, memory model or verification BFM is reinvented.",
                "module soc_noc (",
@@ -224,27 +167,7 @@ def emit(soc, noc_root, dest):
            "network":k[0],"endpoint":k[1],"plane":manifest[k[0]]["plane"],"addr_width":p["addr_width"],
            "data_width":p["data_width"],"id_width":p["id_width"]}
         if d=="in":
-            ranges=[]
-            for target in eps[k[0]].values():
-                regions=target.get("addr_range",[])
-                if isinstance(regions,dict):regions=[regions]
-                for region in regions:
-                    base=int(region["base"])
-                    size=int(region["size"])
-                    # Include every decoded window regardless of its address.
-                    # Boot storage gets routing reads only; real cold boot is
-                    # separately tested with ROM and uninitialized SRAM.
-                    boot = soc["address_map"]["data"] if t["plane"] == "data" else []
-                    readonly = any(x["name"] in ("boot.rom", "boot.flash") and
-                                   int(x["base"], 0) == base for x in boot)
-                    target, path = trace_route(k, base)
-                    if trace_route(k, base + size - 1) != (target, path):
-                        raise ValueError(f"destination changes within window {k} @ {base:x}")
-                    ranges.append({"base":base,"size":size,
-                                   "access":"read" if readonly else "read_write",
-                                   "destination":target,"networks":path})
-            t["regions"]=sorted(ranges,key=lambda x:x["base"])
-            if not ranges:raise ValueError(f"No testable destination for {k}")
+            t["regions"] = plan["noc_routes"][".".join(k)]
             meta["masters"].append(t)
         else:
             regions=eps[k[0]][k[1]].get("addr_range",[])

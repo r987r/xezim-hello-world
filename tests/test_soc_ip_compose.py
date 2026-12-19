@@ -11,8 +11,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from soc_ir import compile_ir
-from soc_ip_compose import compose, registry, CompositionError
+from soc_ir import compile_build_ir, compile_ir
+from soc_ip_compose import (IMPLEMENTATIONS, compose, implementation, registry,
+                            resolve_components, CompositionError)
 
 
 class CompositionTests(unittest.TestCase):
@@ -37,6 +38,52 @@ class CompositionTests(unittest.TestCase):
             {"memory0.hbm0", "memory0.ddr0"})
         self.assertEqual(value, compose(self.soc, self.ir))
         self.assertIn("not_compiled_pin_binding", value["evidence"])
+        self.assertEqual(subs["ethernet0"]["address_apertures"],
+                         ["config:ethernet0.ctrl", "data:ethernet0.sram"])
+        self.assertEqual(subs["memory0"]["address_apertures"],
+                         ["config:memory0.ctrl", "data:memory0.ddr0", "data:memory0.hbm0"])
+
+    def test_registered_source_contributions_are_existing_and_ordered(self):
+        for descriptor in IMPLEMENTATIONS:
+            self.assertEqual(descriptor.schema_version, 1)
+            for source in descriptor.local_sources:
+                self.assertTrue((ROOT / source).is_file(), source)
+        ethernet = implementation("ethernet_queue_mac")
+        self.assertEqual(len(ethernet.local_sources), 14)
+        self.assertEqual(ethernet.local_sources[0], "rtl/io/ethernet0/ethernet0_axi_mvp.sv")
+        self.assertEqual(ethernet.local_sources[-1], "rtl/io/ethernet0/ethernet_queue_axi_regs.sv")
+        self.assertEqual(ethernet.source_providers, ("verilog_ethernet", "verilog_axi_dma"))
+
+    def test_actual_component_ports_and_reserved_owners_resolve_from_one_plan(self):
+        knobs = yaml.safe_load((ROOT / "config/interface_contracts.yaml").read_text())
+        plan = compile_build_ir(self.soc, knobs)
+        noc = json.loads((ROOT / "gen/supernoc/manifest.json").read_text())
+        value = resolve_components(self.soc, noc, build_ir=plan)
+        self.assertEqual(value["masters"], noc["masters"])
+        self.assertEqual(value["slaves"], noc["slaves"])
+        self.assertEqual(len(value["bindings"]), len(noc["masters"]) + len(noc["slaves"]))
+        cores = {row["name"]: row for row in value["computes"]}
+        self.assertEqual(cores["compute1"]["ports"]["dma"]["name"],
+                         "m_compute1_local_data_dma")
+        self.assertTrue(all(not row["active"] for row in value["peripherals"]))
+        selected = copy.deepcopy(self.soc)
+        selected["boot"]["flash_slot_stride"] = 512
+        active = resolve_components(selected, noc, build_ir=plan,
+                                    ethernet_mode=True, pcie_host_mode=True)
+        self.assertTrue(all(row["active"] for row in active["peripherals"]))
+        self.assertEqual(active["peripherals"][1]["metadata"]["csr_instance"],
+                         "u_ethernet_queue_regs")
+
+    def test_component_selection_rejects_stale_plan_and_unregistered_sources(self):
+        knobs = yaml.safe_load((ROOT / "config/interface_contracts.yaml").read_text())
+        noc = json.loads((ROOT / "gen/supernoc/manifest.json").read_text())
+        changed = copy.deepcopy(self.soc)
+        changed["subsystems"][3]["ip"] = "unknown"
+        plan = compile_build_ir(changed, knobs)
+        with self.assertRaisesRegex(ValueError, "registered emitter/source"):
+            resolve_components(changed, noc, build_ir=plan)
+        with self.assertRaisesRegex(CompositionError, "differs from resolved NoC plan"):
+            resolve_components(self.soc, noc, build_ir=plan)
 
     def test_registered_port_roles_and_incompatible_widths(self):
         contracts = registry(64, 32)

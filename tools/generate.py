@@ -215,16 +215,21 @@ def build(cfg_path: Path, out: Path, readme: Path) -> str:
     """Build every artifact into out; returns expected README text."""
     cfg = yaml.safe_load(cfg_path.read_text())
     meta = socgen.validate(cfg)
+    knobs = yaml.safe_load((ROOT / "config/interface_contracts.yaml").read_text())
+    build_ir = soc_ir.compile_build_ir(cfg, knobs)
     socgen.run(cfg_path, out / "memory")
     # socgen.run populates target_count on its own validation copy.
     meta["target_count"] = len(meta["targets"])
     bootgen.emit(cfg, out / "boot")
     # FlooGen is installed from the immutable IP lock and emits actual
     # checked-in RTL alongside all diagrams and the generated NoC IR.
-    knobs = yaml.safe_load((ROOT / "config/interface_contracts.yaml").read_text())
-    nocs = floonoc_gen.generate_all(cfg, knobs, out / "noc" / "floonoc")
-    noc_dv = supernoc_gen.emit(cfg, out / "noc" / "floonoc", out / "supernoc" / "supernoc_tb.sv")
-    full_chip_gen.emit(cfg, noc_dv, out / "noc" / "floonoc", out / "chip")
+    nocs = floonoc_gen.generate_all(cfg, knobs, out / "noc" / "floonoc",
+                                  build_ir=build_ir)
+    noc_dv = supernoc_gen.emit(cfg, out / "noc" / "floonoc",
+                              out / "supernoc" / "supernoc_tb.sv", build_ir=build_ir)
+    full_chip_gen.emit(cfg, noc_dv, out / "noc" / "floonoc", out / "chip",
+                       build_ir=build_ir)
+    dump(out / "verification" / "hardware-plan.json", build_ir)
     diagrams = diagram_gen.render(cfg, meta, out / "diagrams", out / "noc" / "floonoc")
     # Atomic pre-publication gate: validate actual emitted topology first.
     # The default RTL review emitter consumes only this verified IR identity,
