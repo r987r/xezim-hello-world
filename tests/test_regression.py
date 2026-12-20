@@ -373,6 +373,39 @@ class RegressionTests(unittest.TestCase):
             self.assertEqual(list(legacy.iterdir()), [prior])
             self.assertEqual(prior.read_text(), 'retained original bytes')
 
+    def test_combined_materializer_reuses_the_validated_hardware_selection(self):
+        import run_workspace
+        import test_identity
+
+        target = regress.ddr_split.COMBINED
+        test = self.config['tests'][target]
+        build = regress.hardware_build.load_build()
+        resolver = types.SimpleNamespace(sources=lambda _: (['baseline.sv'], [], []))
+        options = types.SimpleNamespace(stage='files', arg=[])
+        class Materialized(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            def reserve(_root, _identity, materialize, *, plan):
+                materialize(directory)
+                raise Materialized
+
+            with (patch.object(regress.hardware_build, 'load_build', return_value=build) as load,
+                  patch.object(regress.hardware_build, 'compose_combined',
+                               return_value=['selected.sv']) as compose,
+                  patch.object(regress, 'noc_contracts', return_value={}),
+                  patch.object(regress, 'append_pinned_dma_and_bender_sources'),
+                  patch.object(run_workspace, 'snapshot_run_ids'),
+                  patch.object(run_workspace, 'reserve_materialized_run', side_effect=reserve),
+                  patch.object(test_identity, 'selected'),
+                  self.assertRaises(Materialized)):
+                regress.run_target(target, test, resolver, options)
+            load.assert_called_once_with(root=ROOT)
+            compose.assert_called_once_with(directory, ['baseline.sv'], build=build)
+            self.assertIs(compose.call_args.kwargs['build'], build)
+            self.assertEqual((directory / 'sources.f').read_text(), 'selected.sv\n')
+
     def test_unreviewed_cocotb_source_cannot_write_or_delete_legacy_output(self):
         # A target name alone cannot authorize a different engine/source
         # selection or an old target-scoped writer.

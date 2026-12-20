@@ -48,6 +48,13 @@ PCIe flash-slot adjustment is applied after the original input is validated;
 it does not redefine NoC wiring. Legacy emitter callers can omit `build_ir`;
 their selected configuration is resolved at the boundary. The existing
 opt-in selection arguments remain supported.
+For the named Ethernet+DDR+PCIe regression, the runner reads the authored
+hardware selection once, checks the regression against it, and hands that
+same selection to source composition. Standalone hardware generation
+selects from the same catalog without reading regression YAML. CI still
+compares the two ordered source closures, and Test Runs still publishes
+observed results under the project that produced them; the selected plan
+alone is not simulation evidence.
 
 `validate_build_ir()` verifies the digest and replays the self-contained
 resolution. It can bind the plan to a caller's configuration and interface

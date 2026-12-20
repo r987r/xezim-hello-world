@@ -252,8 +252,8 @@ def peripheral_sources(kind: str) -> list[str]:
     return sources
 
 
-def compose_combined(out, sources, *, build=None):
-    build = load_build() if build is None else build
+def compose_combined(out, sources, *, build):
+    """Compose the already-selected hardware build, without rereading the catalog."""
     # Compose the three real opt-in source closures in one variant. In
     # particular use the re-generated DDR NoCs, NOT default reserved
     # attachments. No second firmware image or fabricated PHY/host RAM.

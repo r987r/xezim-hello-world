@@ -484,8 +484,8 @@ def select_ddr_variant(out, sources):
     return ddr_chip.source_closure(sources, info)
 
 
-def select_combined_variant(out, sources):
-    return hardware_build.compose_combined(out, sources)
+def select_combined_variant(out, sources, *, build):
+    return hardware_build.compose_combined(out, sources, build=build)
 
 
 def cocotb_command(name, plan_file):
@@ -518,8 +518,9 @@ def seal_ddr_build(name, out, plan, test):
 
 def run_target(name, test, resolver, options):
     require_registered_combined(name, test)
+    combined_build = None
     if name == ddr_split.COMBINED:
-        hardware_build.require_compatible_regression(test, root=ROOT)
+        combined_build = hardware_build.require_compatible_regression(test, root=ROOT)
     canonical = uses_canonical_workspace(
         name, test, stage=options.stage,
         canonical_combined_files=True)
@@ -579,7 +580,8 @@ def run_target(name, test, resolver, options):
         def materialize(directory):
             nonlocal sources
             if canonical_combined:
-                sources = list(dict.fromkeys(select_combined_variant(directory, sources)))
+                sources = list(dict.fromkeys(select_combined_variant(
+                    directory, sources, build=combined_build)))
             elif canonical_ddr:
                 sources = select_ddr_variant(directory, sources)
             if canonical_firmware:
