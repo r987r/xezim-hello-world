@@ -5,7 +5,7 @@ runs:
   steps:
     - uses: YosysHQ/setup-oss-cad-suite@v4
       with:
-        version: '2026-11-10'
+        version: '2026-12-23'
         github-token: ${{ github.token }}
     - shell: bash
       run: |

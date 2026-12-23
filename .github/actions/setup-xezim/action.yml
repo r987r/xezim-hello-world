@@ -17,6 +17,10 @@ runs:
           (cd .tools/bin && sha256sum -c "$XEZIM_ASSET_NAME.sha256")
         elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
           # Exercise a new pin before the manual publish workflow runs.
+          if ! command -v llvm-ar >/dev/null || ! command -v clang >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends clang llvm
+          fi
           git clone --depth 1 --branch "$XEZIM_VERSION" https://github.com/aionhw/xezim.git "$RUNNER_TEMP/xezim"
           test "$(git -C "$RUNNER_TEMP/xezim" rev-parse HEAD)" = "$XEZIM_UPSTREAM_COMMIT"
           export CARGO_BUILD_JOBS=2 CARGO_PROFILE_RELEASE_LTO=false
