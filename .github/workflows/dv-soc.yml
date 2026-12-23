@@ -83,22 +83,7 @@ jobs:
         run: make check-config
       - name: Reject generated-code or README drift, including obsolete files
         run: make check-generated
-      - name: Download pinned Xezim executable (no simulator rebuild)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          source toolchains/xezim.env
-          mkdir -p .tools/bin
-          gh release download "$XEZIM_RELEASE_TAG" \
-            --repo "$GITHUB_REPOSITORY" \
-            --pattern "$XEZIM_ASSET_NAME" \
-            --pattern "$XEZIM_ASSET_NAME.sha256" \
-            --dir .tools/bin
-          (cd .tools/bin && sha256sum -c "$XEZIM_ASSET_NAME.sha256")
-          chmod +x ".tools/bin/$XEZIM_ASSET_NAME"
-          echo "XEZIM_BIN=$GITHUB_WORKSPACE/.tools/bin/$XEZIM_ASSET_NAME" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-xezim
       - name: Run YAML-defined Xezim profiles and relocated cold boot
         run: |
           set -euo pipefail

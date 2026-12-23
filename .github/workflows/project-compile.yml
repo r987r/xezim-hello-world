@@ -71,6 +71,7 @@ jobs:
       - uses: ./.github/actions/setup-bender
         env:
           GH_TOKEN: ${{ github.token }}
+      - uses: ./.github/actions/setup-verilator
       - name: Install pinned upstream RTL and shared generator
         run: |
           python3 -m pip install -r requirements.txt
@@ -78,7 +79,6 @@ jobs:
           python3 tools/ip_fetch.py floonoc pulp_idma picorv32 serv verilog_axi wb2axip
           python3 -m pip install -e .tools/floonoc
           sudo apt-get update -qq
-          sudo apt-get install -y verilator
           verilator --version
       - name: Generate project-selected RTL and reproducibility check
         run: |

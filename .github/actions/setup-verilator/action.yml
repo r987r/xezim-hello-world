@@ -1,0 +1,14 @@
+name: Install Verilator
+description: Match the PCIe waveform regression toolchain
+runs:
+  using: composite
+  steps:
+    - uses: YosysHQ/setup-oss-cad-suite@v4
+      with:
+        version: '2026-11-10'
+        github-token: ${{ github.token }}
+    - shell: bash
+      run: |
+        set -eo pipefail
+        verilator --version | tee "$RUNNER_TEMP/verilator-version"
+        grep -F 'Verilator 5.055' "$RUNNER_TEMP/verilator-version"

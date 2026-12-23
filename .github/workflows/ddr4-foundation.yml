@@ -150,10 +150,11 @@ jobs:
           print('DDR-B 16KiB planned control CSR transport PASS (not integrated into SoC)')
           PY
 
+      - uses: ./.github/actions/setup-verilator
       - name: Install Verilator for isolated RTL check
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y verilator
+          verilator --version
 
       - name: Simulate isolated DDR-B physical-address aperture guard RTL
         id: ddr-aperture-guard

@@ -1,0 +1,34 @@
+name: Install pinned Xezim
+description: Verify release assets or test an unpublished pin on a pull request
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        source toolchains/xezim.env
+        mkdir -p .tools/bin
+        binary=".tools/bin/$XEZIM_ASSET_NAME"
+        if gh release view "$XEZIM_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null; then
+          gh release download "$XEZIM_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$XEZIM_ASSET_NAME" --pattern "$XEZIM_ASSET_NAME.sha256" --dir .tools/bin
+          (cd .tools/bin && sha256sum -c "$XEZIM_ASSET_NAME.sha256")
+        elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+          # Exercise a new pin before the manual publish workflow runs.
+          git clone --depth 1 --branch "$XEZIM_VERSION" https://github.com/aionhw/xezim.git "$RUNNER_TEMP/xezim"
+          test "$(git -C "$RUNNER_TEMP/xezim" rev-parse HEAD)" = "$XEZIM_UPSTREAM_COMMIT"
+          export CARGO_BUILD_JOBS=2 CARGO_PROFILE_RELEASE_LTO=false
+          export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_OPT_LEVEL=1 CARGO_PROFILE_RELEASE_DEBUG=0
+          cargo +stable build --release --bin xezim --manifest-path "$RUNNER_TEMP/xezim/Cargo.toml"
+          cp "$RUNNER_TEMP/xezim/target/release/xezim" "$binary"
+        else
+          echo "::error::Publish $XEZIM_RELEASE_TAG with publish-xezim.yml first"
+          exit 1
+        fi
+        chmod +x "$binary"
+        "$binary" -s hello_world_tb dv/smoke/hello_world_tb.sv | tee "$RUNNER_TEMP/xezim-test.log"
+        grep -Fxq "=== xezim $XEZIM_VERSION ===" "$RUNNER_TEMP/xezim-test.log"
+        grep -Fxq 'PASS: hello_world_tb' "$RUNNER_TEMP/xezim-test.log"
+        echo "XEZIM_BIN=$GITHUB_WORKSPACE/$binary" >> "$GITHUB_ENV"

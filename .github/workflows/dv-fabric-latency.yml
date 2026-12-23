@@ -58,15 +58,15 @@ jobs:
       - uses: ./.github/actions/setup-bender
         env:
           GH_TOKEN: ${{ github.token }}
+      - uses: ./.github/actions/setup-verilator
       - name: Install pinned AXI monitor/runtime and FlooNoC RTL
         run: |
           set -euo pipefail
           python3 -m pip install -r requirements.txt
           python3 tools/ip_fetch.py floonoc
           python3 -m pip install -e .tools/floonoc
-          python3 -m pip install 'cocotb==1.9.2' 'cocotbext-axi==0.1.24'
+          python3 -m pip install 'cocotb==1.9.2' 'cocotbext-axi==0.1.28'
           sudo apt-get update -qq
-          sudo apt-get install -y verilator
           verilator --version
       - name: Contract, plan uniqueness, negative source-capture and reporting gates
         run: |
@@ -119,15 +119,16 @@ jobs:
       - uses: ./.github/actions/setup-bender
         env:
           GH_TOKEN: ${{ github.token }}
+      - uses: ./.github/actions/setup-verilator
       - name: Install pinned real CPU/FlooNoC toolchain and AXI monitor
         run: |
           set -euo pipefail
           python3 -m pip install -r requirements.txt
           python3 tools/ip_fetch.py floonoc
           python3 -m pip install -e .tools/floonoc
-          python3 -m pip install 'cocotb==1.9.2' 'cocotbext-axi==0.1.24'
+          python3 -m pip install 'cocotb==1.9.2' 'cocotbext-axi==0.1.28'
           sudo apt-get update -qq
-          sudo apt-get install -y verilator
+          verilator --version
       - name: Validate source-selected benchmark and CPU-safe scope
         run: |
           set -euo pipefail

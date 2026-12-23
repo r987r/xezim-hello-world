@@ -8,8 +8,8 @@ to reintroduce the old standalone Xezim port-slice reproducer.
 The workflow [`floonoc-elab.yml`](../.github/workflows/floonoc-elab.yml)
 downloads **the pinned upstream FlooNoC commit and its Bender.lock**,
 compiles the selected generated local/global NoC structural tops via
-**Verilator 5.020**, and separately checks the **same generated tops
-and upstream file list** via the pinned **Xezim 0.11.4** binary.
+**Verilator 5.055 devel (OSS CAD Suite 2026-11-10)**, and separately checks the **same generated tops
+and upstream file list** via the pinned **Xezim 0.11.8** binary.
 Both simulator probes discover configured networks through the shared
 [YAML regression](regression.md): `python3 tools/regress.py compatibility`
 and `python3 tools/regress.py noc-verilator`.

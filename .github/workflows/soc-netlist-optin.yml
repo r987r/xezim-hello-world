@@ -94,6 +94,7 @@ jobs:
         env: {GH_TOKEN: "${{ github.token }}"}
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
+      - uses: ./.github/actions/setup-verilator
       - name: Install pinned RTL/VIP/DFII toolchains
         run: |
           set -euo pipefail
@@ -120,7 +121,7 @@ jobs:
           python3 -m pip install --no-deps -e .tools/litedram
           python3 -m pip install 'pythondata-misc-tapcfg==0.0.post517'
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends iverilog clang llvm lld verilator
+          sudo apt-get install -y --no-install-recommends iverilog clang llvm lld
       - name: Prepare and pin the exact opt-in files-only invocation
         id: selected
         shell: bash

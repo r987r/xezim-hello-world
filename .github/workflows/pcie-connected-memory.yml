@@ -60,7 +60,7 @@ jobs:
         run: |
           set -euo pipefail
           verilator --version
-          python3 -m pip install 'PyYAML==6.0.2' 'fusesoc==2.4.4' 'edalize==0.6.1'
+          python3 -m pip install 'PyYAML==6.0.3' 'fusesoc==2.4.4' 'edalize==0.6.1'
           python3 -m unittest tests.test_pcie_connected_roundtrip_evidence tests.test_pcie_connected_workspace -v
       - name: Fetch pinned original RC/EP, upstream PCIe bridge and real FlooNoC
         run: |
