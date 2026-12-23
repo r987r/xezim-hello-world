@@ -27,7 +27,7 @@ jobs:
       - run: python3 -m pip install -r requirements.txt
       - uses: YosysHQ/setup-oss-cad-suite@v4
         with:
-          version: '2026-12-23'
+          version: '2026-11-10'
           github-token: ${{ github.token }}
       - name: Verify PCIe unit transcript workspace contract
         run: python3 -m unittest tests.test_pcie_prelink_workspace tests.test_test_identity -v

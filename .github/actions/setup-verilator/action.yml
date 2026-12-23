@@ -1,5 +1,5 @@
 name: Install Verilator
-description: Match the PCIe waveform regression toolchain
+description: Install the December 23 Verilator snapshot
 runs:
   using: composite
   steps:

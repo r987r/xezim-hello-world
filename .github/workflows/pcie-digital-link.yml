@@ -116,7 +116,7 @@ jobs:
       # Pinned official Icarus/Verilator binaries bypass unreliable APT DNS.
       - uses: YosysHQ/setup-oss-cad-suite@v4
         with:
-          version: '2026-12-23'
+          version: '2026-11-10'
           github-token: ${{ github.token }}
       - name: Record simulator versions
         run: |
@@ -210,7 +210,7 @@ jobs:
       # Pinned official Icarus/Verilator binaries bypass unreliable APT DNS.
       - uses: YosysHQ/setup-oss-cad-suite@v4
         with:
-          version: '2026-12-23'
+          version: '2026-11-10'
           github-token: ${{ github.token }}
       - name: Record simulator versions
         run: |
@@ -391,7 +391,7 @@ jobs:
       # Pinned official Icarus/Verilator binaries bypass unreliable APT DNS.
       - uses: YosysHQ/setup-oss-cad-suite@v4
         with:
-          version: '2026-12-23'
+          version: '2026-11-10'
           github-token: ${{ github.token }}
       - name: Record simulator versions
         run: |
@@ -442,7 +442,7 @@ jobs:
       # Pinned official Icarus/Verilator binaries bypass unreliable APT DNS.
       - uses: YosysHQ/setup-oss-cad-suite@v4
         with:
-          version: '2026-12-23'
+          version: '2026-11-10'
           github-token: ${{ github.token }}
       - name: Record simulator versions
         run: |
@@ -517,7 +517,7 @@ jobs:
       # Pinned official Icarus/Verilator binaries bypass unreliable APT DNS.
       - uses: YosysHQ/setup-oss-cad-suite@v4
         with:
-          version: '2026-12-23'
+          version: '2026-11-10'
           github-token: ${{ github.token }}
       - name: Record simulator versions
         run: |
