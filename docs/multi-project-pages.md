@@ -28,9 +28,9 @@ Pages routes are stable:
 - `projects/<id>/fabric.html` lists links, targets and network profiles for
   that design only. Direct data links also show the local address decoder's
   destination aperture, egress and next hop, not an exercised end-to-end path.
-  The default hierarchical SoC links to its existing
-  detailed route and latency matrix; other projects show configured routes
-  and unmeasured timing, never the default project's measurements.
+  The default hierarchical SoC links to its detailed route and latency matrix.
+  Selected designs with a verified SuperNoC capture show their own matrix.
+  Missing measurements remain unmeasured.
 - `projects/<id>/address-map.html` is its address map.
 - `projects/<id>/files.html` indexes top RTL, NoC, filelist,
   manifests, boot products and their real source location.
@@ -111,14 +111,17 @@ unavailable, not a passing boot.
 5. **Real controller/PHY qualified**: separate selected-IP regression,
    not inferred from modeled DDR or a top-level source file.
 
-Project A has independently verified functional tests on its selected
-variants. Project B has **compiled RTL and its own executed CPU/NoC cold-boot
-smoke PASS**, verified alongside A in
-[CI run 44139473560](https://github.com/r987r/xezim-hello-world/actions/runs/44139473560).
-The existing [project smoke runner](../tools/project_smoke.py) writes a per-project boot result and logs in Actions. [#270](https://github.com/r987r/xezim-hello-world/issues/270) tracks verifying and publishing those records in the project views. Project B's Ethernet, PCIe, and DDR data-path qualifications remain pending.
-The site's Project B **Test runs** page still has no admitted project-qualified
-functional protocol records; a green compile/boot Actions job must not be
-silently copied into that ledger or treated as AXI/DDR/PCIe proof.
+The [project smoke runner](../tools/project_smoke.py) records CPU boot separately
+from [SuperNoC traffic](project-traffic.md). For Project B, open **Test runs**
+and locate **SuperNoC run details**. The seed, tested commit, configuration hash
+and file list hash identify the simulation. Download **AXI capture** to inspect
+the transactions or **Benchmark and source hashes** to review the measurement
+plan and proof. The corresponding **Fabric** page shows per-route timings for
+matching sources. A historical capture retains its original identity.
+
+The AXI agents drive Project B's Ethernet DMA and PCIe host boundaries with
+sparse memory targets. Actual GMII traffic, PCIe TLPs and DDR controller
+responses require separate tests.
 
 To add a project, follow [project onboarding](project-onboarding.md).
 Ten-project tests exercise catalog enumeration, independent source

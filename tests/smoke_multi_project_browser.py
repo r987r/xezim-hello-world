@@ -189,6 +189,19 @@ def main():
 
             browser.get((expected / "runs.html").as_uri())
             verify_boot(browser, expected, project_json)
+            boot = project_json.get("native_boot") or {}
+            if boot.get("traffic"):
+                folder = expected / boot["traffic"]
+                capture = json.loads((folder / "axi-transactions.json").read_text())
+                details = browser.find_element(By.ID, "project-axi-source")
+                assert str(capture["run"]["seed"]) == details.find_element(By.TAG_NAME, "code").text
+                assert boot["tested_sha"] in details.text
+                assert boot["filelist_sha256"] in details.text
+                assert project_json["config_sha256"] in details.text
+                assert project_json["runs"][0]["seed"] == capture["run"]["seed"]
+                links = {a.get_attribute("href") for a in details.find_elements(By.TAG_NAME, "a")}
+                assert links == {(folder / name).as_uri()
+                                 for name in ("axi-transactions.json", "traffic-result.json")}
             if not project_json["runs"]:
                 assert "No project-qualified traffic-test rows" in (
                     browser.find_element(By.TAG_NAME, "main").text)

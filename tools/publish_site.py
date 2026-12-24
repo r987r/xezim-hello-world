@@ -2284,7 +2284,18 @@ def project_traffic_views(base, project, boot, repository, sha):
     runs = capture_reader(template.replace("__RUN_TRAFFIC_JS__", traffic_js))
     runs = runs.replace('href="docs/repository-map.html"', 'href="files.html"')
     runs = runs.replace("__SITE_DATA__", json.dumps(dataset, separators=(",", ":")).replace("<", "\\u003c"))
-    return dict(entry, path=f"projects/{project['id']}/" + entry["path"]), viewer, runs
+    seed = capture["run"]["seed"]
+    entry["seed"] = seed
+    prefix = escape(relative.as_posix(), quote=True)
+    provenance = (
+        '<section class="card" id="project-axi-source"><h2>SuperNoC run details</h2>'
+        f'<p>Verilator seed <code>{int(seed)}</code> · Attempt {int(boot["attempt"])} · '
+        f'<a href="{prefix}/axi-transactions.json">AXI capture</a> · '
+        f'<a href="{prefix}/traffic-result.json">Benchmark and source hashes</a></p>'
+        f'<p>Tested commit <code>{escape(boot["tested_sha"])}</code><br>'
+        f'Configuration SHA-256 <code>{escape(receipt["source_config_sha256"])}</code><br>'
+        f'File list SHA-256 <code>{escape(receipt["filelist_sha256"])}</code></p></section>')
+    return dict(entry, path=f"projects/{project['id']}/" + entry["path"]), viewer, provenance + runs
 
 
 def project_pages(output, projects, entries, repository, sha, *, boots=None, default_fabric=None):
@@ -2403,7 +2414,8 @@ def project_pages(output, projects, entries, repository, sha, *, boots=None, def
             selected = [entry, *selected]
         data = dict(project, native_boot=boot, runs=[
             {'target': e.get('target'), 'path': e.get('path'),
-             'source_sha': e.get('source_sha'), 'passed': e.get('passed')}
+             'source_sha': e.get('source_sha'), 'passed': e.get('passed'),
+             **({'seed': e['seed']} if 'seed' in e else {})}
             for e in selected
         ], site_source_sha=sha, files=files,
             selected_compile_workflow=workflow_url,
