@@ -3,6 +3,8 @@
 Synthetic strings here ONLY exercise rejection logic; they are not simulation
 artifacts and never qualify RTL or appear as a successful regression.
 """
+import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -25,12 +27,12 @@ def fixture():
 
 
 class ConnectedRoundtripEvidenceTests(unittest.TestCase):
-    def assess(self, text, *, qualified_bar=True, require_stall=False):
+    def assess(self, text, *, qualified_bar=True, require_stall=False, request_delays=None):
         # This mocks ONLY the independently unit-tested BAR config validator,
         # never an actual original host simulation or qualification job.
         with patch.object(evidence, "bar_check",
                           return_value={"qualified_over_link_bar0": qualified_bar}):
-            return evidence.check(text, require_stall=require_stall)
+            return evidence.check(text, require_stall=require_stall, request_delays=request_delays)
 
     def test_structural_fixture_for_negative_mutations_only(self):
         record = self.assess(fixture())
@@ -81,6 +83,34 @@ class ConnectedRoundtripEvidenceTests(unittest.TestCase):
                     stalled.replace("tag=7 status=0", "tag=7 status=1")):
             with self.subTest(log=bad):
                 self.assertFalse(self.assess(bad, require_stall=True)[key])
+
+    def test_random_request_stalls_must_match_the_run_and_order(self):
+        lines = fixture().splitlines()
+        wr = "PCIE_CONNECTED_REQ_STALL: write=1 cycles=15 stable=1 accepted=1"
+        rd = "PCIE_CONNECTED_REQ_STALL: write=0 cycles=1 stable=1 accepted=1"
+        lines.insert(4, rd)
+        lines.insert(1, wr)
+        good = "\n".join(lines)
+        key = "qualified_connected_memory_roundtrip"
+        self.assertTrue(self.assess(good, request_delays=[15, 1])[key])
+        self.assertFalse(self.assess(good)[key])
+        for delays in ([1, 15], [0, 1], [16, 1]):
+            self.assertFalse(self.assess(good, request_delays=delays)[key])
+        for bad in (fixture(), good.replace(rd, ""), good + "\n" + wr,
+                    good.replace(wr, rd), good.replace("stable=1", "stable=0"),
+                    good.replace(rd, "") + "\n" + rd):
+            self.assertFalse(self.assess(bad, request_delays=[15, 1])[key])
+
+    def test_missing_empty_or_unfinished_fst_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp) / 'link.fst'
+            with self.assertRaisesRegex(ValueError, 'missing waveform'):
+                evidence.require_waveform(trace)
+            for bad in (b'', b'not a waveform' * 100, bytes(512),
+                        b'\x00' + (329).to_bytes(8, 'big') + bytes(400)):
+                trace.write_bytes(bad)
+                with self.assertRaisesRegex(ValueError, 'incomplete FST'):
+                    evidence.require_waveform(trace)
 
     def test_bar0_original_host_validation_is_not_optional(self):
         self.assertFalse(self.assess(fixture(),qualified_bar=False)[

@@ -31,7 +31,7 @@ PATTERNS={name:re.compile(pattern) for name,pattern in PATTERNS.items()}
 ORDER=tuple(PATTERNS)
 
 
-def check(transcript:str, *, require_stall:bool=False)->dict:
+def check(transcript:str, *, require_stall:bool=False, request_delays=None)->dict:
     lines=[line.strip() for line in transcript.splitlines()]
     bar=bar_check(transcript)
     marks={name:[(i,m.groups()) for i,line in enumerate(lines)
@@ -48,6 +48,22 @@ def check(transcript:str, *, require_stall:bool=False)->dict:
                 errors.append('bridge stall release outside SRAM read to endpoint return')
     elif stalls:
         errors.append('unexpected completion stall in baseline replay')
+    requests = [(i, line) for i, line in enumerate(lines)
+                if line.startswith('PCIE_CONNECTED_REQ_STALL:')]
+    if request_delays is None:
+        if requests:
+            errors.append('unexpected request stall')
+    elif len(request_delays) != 2 or any(not 1 <= d <= 15 for d in request_delays):
+        errors.append('require two bounded request stalls')
+    elif len(requests) != 2:
+        errors.append('require one stalled write and one stalled read')
+    else:
+        for (idx, line), delay, (kind, before, after) in zip(
+                requests, request_delays, ((1, 'host_mwr', 'mem_bytes'), (0, 'host_mrd', 'mem_read'))):
+            if line != f'PCIE_CONNECTED_REQ_STALL: write={kind} cycles={delay} stable=1 accepted=1':
+                errors.append(f'{before}: wrong stalled request or delay')
+            if marks[before] and marks[after] and not marks[before][0][0] < idx < marks[after][0][0]:
+                errors.append(f'{before}: request acceptance outside host to SRAM interval')
     if not bar['qualified_over_link_bar0']:
         errors.append('original independent host BAR0 config/completions invalid')
     for name,occurrences in marks.items():
@@ -80,6 +96,8 @@ def check(transcript:str, *, require_stall:bool=False)->dict:
       'schema_version':1,'kind':'pcie_isolated_connected_memory_roundtrip',
       'scope':'real_rc_original_openpcie_gen1_pcie_axi_master_generated_pcie0_floonoc_real_sram;not_cpu_boot',
       'qualified_connected_memory_roundtrip':not errors,
+      'request_delays':request_delays,
+      'request_stall_lines':[i+1 for i,_ in requests],
       'bridge_stall_required':require_stall,
       'bridge_stall_lines':[i+1 for i,_ in stalls],
       'issues':errors,'source':'original_compiler_and_simulator_log',
@@ -88,14 +106,36 @@ def check(transcript:str, *, require_stall:bool=False)->dict:
     }
 
 
+def require_waveform(path:Path)->None:
+    # FST starts with a header block (type 0), followed by the big-endian
+    # block length and start/end times. Reject empty or unfinished traces.
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f'missing waveform: {path}')
+    with path.open('rb') as stream:
+        header = stream.read(25)
+    size = int.from_bytes(header[1:9], 'big')
+    if (len(header) != 25 or header[0] != 0 or size < 24 or
+            size + 1 >= path.stat().st_size or header[17:25] <= header[9:17]):
+        raise ValueError(f'incomplete FST waveform: {path}')
+
+
 def main()->int:
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('log',type=Path)
     ap.add_argument('--out',type=Path,required=True)
     ap.add_argument('--require-stall',action='store_true')
+    ap.add_argument('--request-delays',nargs=2,type=int,metavar=('WRITE','READ'))
+    ap.add_argument('--require-fst',action='store_true')
     args=ap.parse_args()
     if not args.log.is_file():ap.error('source simulation log missing')
-    result=check(args.log.read_text(errors='replace'), require_stall=args.require_stall)
+    result=check(args.log.read_text(errors='replace'), require_stall=args.require_stall,
+                 request_delays=args.request_delays)
+    if args.require_fst:
+        try:
+            require_waveform(args.log.parent / 'link.fst')
+        except ValueError as error:
+            result['issues'].append(str(error))
+            result['qualified_connected_memory_roundtrip'] = False
     args.out.mkdir(parents=True,exist_ok=True)
     (args.out/'pcie-connected-memory-evidence.json').write_text(json.dumps(result,indent=2)+'\n')
     if not result['qualified_connected_memory_roundtrip']:

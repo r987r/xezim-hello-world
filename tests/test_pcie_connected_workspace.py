@@ -47,6 +47,7 @@ class ConnectedWorkspaceTest(unittest.TestCase):
                 def executable(args, *, cwd, check):
                     self.assertEqual(cwd, sim)
                     self.assertTrue(check)
+                    self.assertIn('--trace-fst', args)
                     start = args.index(endpoint[0])
                     self.assertEqual(args[start:start+len(inputs[0])], inputs[0])
                     receipt = json.loads((out / 'compiler-argv.json').read_text())
