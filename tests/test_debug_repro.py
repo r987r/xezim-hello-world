@@ -36,6 +36,20 @@ class DebugRecipeTests(unittest.TestCase):
                 with self.subTest(body=body), self.assertRaises(ValueError):
                     debug_repro.load_profiles(path)
 
+    def test_wrong_tool_rejected_before_execution(self):
+        profile = debug_repro.load_profiles(debug_repro.ROOT / "config/debug.yaml")["chip-pcie-host"]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {}, clear=True):
+            fake = Path(tmp) / "bin/verilator"
+            fake.parent.mkdir()
+            fake.write_text("#!/bin/sh\nexit 0\n")
+            fake.chmod(0o755)
+            with mock.patch.object(debug_repro.shutil, "which", return_value=str(fake)), \
+                    mock.patch.object(debug_repro, "git_output", return_value=""), \
+                    mock.patch.object(debug_repro.subprocess, "Popen") as launch:
+                with self.assertRaisesRegex(ValueError, "fingerprint"):
+                    debug_repro.run_profile("chip-pcie-host", profile, Path(tmp) / "run")
+                launch.assert_not_called()
+
     def test_no_path_escape(self):
         root = debug_repro.ROOT / ".tools/debug-runs"
         self.assertEqual(debug_repro.safe_output_dir(root, Path(".tools/debug-runs/a")), root / "a")

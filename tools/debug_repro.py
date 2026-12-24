@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
+import shutil
 import json
 import os
 from pathlib import Path
@@ -61,6 +63,30 @@ def probe_version(tool: str) -> str:
         return "unavailable"
 
 
+VERILATOR_VERSION = "Verilator 5.055 devel rev v5.054-687-gcb98c223d (mod)"
+VERILATOR_FILES = {
+    "bin/verilator": "40857ad61d850ea2306b8060f2cb4ea69b4b7db681f111ed0a6ec3f8ee56215d",
+    "bin/verilator_bin": "19a51f6d07a51570f3b1138e523c50990e9505fb23377150ee567bbdff1ce4a6",
+    "libexec/verilator_bin": "01453d3e1f03fe7939830efbeae2d822a250765a3e11ed226209ea8c7948d9ff",
+}
+
+
+def verify_verilator() -> dict:
+    """Check both launchers and the actual Linux compiler before invoking it."""
+    exe = shutil.which("verilator")
+    if not exe or "VERILATOR_BIN" in os.environ or "VERILATOR_ROOT" in os.environ:
+        raise ValueError("use pinned Verilator on PATH without overrides")
+    root = Path(exe).absolute().parent.parent
+    for rel, expected in VERILATOR_FILES.items():
+        path = root / rel
+        if (path.is_symlink() or not os.access(path, os.X_OK) or not path.is_file()
+                or hashlib.sha256(path.read_bytes()).hexdigest() != expected):
+            raise ValueError(f"Verilator fingerprint mismatch: {rel}")
+    if probe_version("verilator") != VERILATOR_VERSION:
+        raise ValueError("Verilator revision mismatch")
+    return {"root": str(root), "sha256": dict(VERILATOR_FILES)}
+
+
 def git_output(*args: str) -> str | None:
     try:
         p = subprocess.run(["git", *args], cwd=ROOT, text=True, timeout=10,
@@ -83,6 +109,7 @@ def run_profile(name: str, profile: dict, out: Path, *, allow_dirty: bool = Fals
         raise ValueError("git status unavailable: cannot capture source provenance")
     if dirty and not allow_dirty:
         raise ValueError("tracked source is dirty: pass --allow-dirty for exploratory A/B")
+    pin = verify_verilator() if "verilator" in profile.get("tool_versions", []) else None
     out.parent.mkdir(parents=True, exist_ok=True)
     out.mkdir(exist_ok=False)  # immutable per-run record
     started = dt.datetime.now(dt.timezone.utc).isoformat()
@@ -100,6 +127,8 @@ def run_profile(name: str, profile: dict, out: Path, *, allow_dirty: bool = Fals
         "exit_code": None,
         "timed_out": False,
     }
+    if pin:
+        evidence["verilator_pin"] = pin
     began = time.monotonic()
     try:
         with (out / "stdout-stderr.log").open("w", encoding="utf-8") as log:

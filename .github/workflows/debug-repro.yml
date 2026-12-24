@@ -4,6 +4,7 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'tools/bootstrap_debug_verilator.sh'
       - 'config/debug.yaml'
       - 'tools/debug_repro.py'
       - 'tests/test_debug_repro.py'
@@ -28,6 +29,7 @@ jobs:
       - name: Audit YAML and negative runner cases
         run: |
           set -euo pipefail
+          bash -n tools/bootstrap_debug_verilator.sh
           python3 tools/debug_repro.py --audit
           python3 -m unittest tests.test_debug_repro -v
       - name: Exercise a real source-stamped debug recipe
@@ -45,6 +47,11 @@ jobs:
           assert run['command'] == ['python3', '-m', 'unittest', 'tests.test_regression']
           print('PASS: debug evidence truth contract, not RTL qualification')
           PY
+      - name: Verify pinned Linux simulator bootstrap
+        run: |
+          bash tools/bootstrap_debug_verilator.sh
+          export PATH="$PWD/.tools/oss-cad-20261223/bin:$PATH"
+          python3 -c 'from tools.debug_repro import verify_verilator; print(verify_verilator())'
       - name: Retain debug evidence even on failure
         if: always()
         uses: actions/upload-artifact@v4
