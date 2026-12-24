@@ -10,11 +10,16 @@ import sys
 from xml.etree import ElementTree
 
 
+# Limit native optimization cost on large generated NoC translation units.
+# Keep timing, assertions and all signal visibility for the cocotb scoreboards.
+BUILD_ARGS = ['--timing', '--assert', '-Wno-fatal', '-CFLAGS', '-O0']
+
+
 def build_fingerprint(plan):
     # Include headers and simulator/options, not just the top file or mtime.
     digest = hashlib.sha256()
     digest.update(json.dumps([plan['sources'], plan['includes'], plan['defines'],
-                              plan['top'], ['--timing', '--assert', '-Wno-fatal']]).encode())
+                              plan['top'], BUILD_ARGS]).encode())
     sim = shutil.which('verilator')
     if not sim:
         raise ValueError('verilator missing from PATH')
@@ -50,7 +55,7 @@ def main(plan_file):
         stamp.unlink(missing_ok=True)
         defines = dict(d.split('=', 1) if '=' in d else (d, '1') for d in plan['defines'])
         runner.build(sources=plan['sources'], includes=plan['includes'], defines=defines,
-                     build_args=['--timing', '--assert', '-Wno-fatal'],
+                     build_args=list(BUILD_ARGS),
                      hdl_toplevel=plan['top'], build_dir=build, always=True, waves=False,
                      log_file=result_dir/'build.log')
         stamp.write_text(json.dumps({'signature': signature, 'binary_sha256':

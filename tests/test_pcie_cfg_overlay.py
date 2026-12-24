@@ -10,6 +10,7 @@ ORIGINAL_EXCERPT = """module pcie_cfg_wrapper
     output pcie_config_reg__out_t hwif_out
 );
   //Ports
+  wire s_axil_awvalid;
   pcie_config_handler #(
       .DATA_WIDTH(DATA_WIDTH)
   ) pcie_config_handler_inst (
@@ -27,6 +28,7 @@ endmodule
 class OverlayTests(unittest.TestCase):
     def test_overlay_reuses_original_configuration_components(self):
         patched = overlay(ORIGINAL_EXCERPT)
+        self.assertLess(patched.index("wire s_axil_awvalid;"), patched.index("pcie_bar0_host_cfg"))
         self.assertIn("pcie_bar0_host_cfg bar0_host_cfg_inst", patched)
         self.assertIn(".s_axil_rdata         (bar0_host_read_data)", patched)
         self.assertIn(".s_axil_rdata  (bar0_rdl_read_data)", patched)

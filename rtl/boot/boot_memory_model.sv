@@ -72,6 +72,7 @@ module boot_memory_model #(
     // only CPU0 memory transactions supply firmware in the cold-boot scope.
     wire [31:0] sram0_cpu0_rdata, sram1_cpu0_rdata;
     wire [31:0] sram1_cpu1_rdata;
+    wire cpu1_rst = rst || !cpu1_release;
     wire sram0_cpu0_we, sram1_cpu0_we, sram1_cpu1_we;
     wire [31:0] sram0_cpu0_waddr, sram1_cpu0_waddr;
     wire [31:0] sram0_cpu0_wdata, sram1_cpu0_wdata;
@@ -137,7 +138,6 @@ module boot_memory_model #(
     assign c0_wready  = !rst && !have_w  && !c0_bvalid;
     assign c0_arready = !rst && !c0_rvalid;
 
-    wire cpu1_rst = rst || !cpu1_release;
     // Registered Wishbone acknowledgments: the request and write byte enables
     // must settle before the responder acknowledges and consumes the access.
     reg c1_i_ack_q, c1_d_ack_q;
