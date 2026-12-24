@@ -154,6 +154,13 @@ jobs:
               assert not ev.check(actual.replace(old,new))['qualified_connected_memory_roundtrip'],old
           print('PASS: real observed evidence fail-closed negative mutations')
           PY
+          # Same binary, host scenario and byte oracle, with bounded bridge backpressure.
+          stalled="$RUN_DIR/stalled-cpl"
+          mkdir "$stalled"
+          ".tools/pcie-connected-obj/${RUN_DIR##*/}/Vtop" +stall_bridge_cpl 2>&1 | tee "$stalled/simulation.log"
+          grep -Fq "PCIE_SCN_DRIVER: plan=$SOC_SELECTED_PLAN_SHA action=write_bar0 stage=driver_done" "$stalled/simulation.log"
+          python3 tools/pcie_connected_roundtrip_evidence.py "$stalled/simulation.log" \
+            --require-stall --out "$stalled"
           test -z "$(git status --porcelain)"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Archive original compiler, simulator and source-validated evidence even on failure
