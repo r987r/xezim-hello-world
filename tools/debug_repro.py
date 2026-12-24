@@ -103,20 +103,29 @@ def safe_output_dir(root: Path, requested: Path) -> Path:
     return path
 
 
-def run_profile(name: str, profile: dict, out: Path, *, allow_dirty: bool = False) -> int:
+def run_profile(name: str, profile: dict, out: Path, *, allow_dirty: bool = False,
+                expected_sha: str | None = None) -> int:
     dirty = git_output("status", "--porcelain", "--untracked-files=no")
     if dirty is None:
         raise ValueError("git status unavailable: cannot capture source provenance")
     if dirty and not allow_dirty:
         raise ValueError("tracked source is dirty: pass --allow-dirty for exploratory A/B")
-    pin = verify_verilator() if "verilator" in profile.get("tool_versions", []) else None
+    rtl = "verilator" in profile.get("tool_versions", [])
+    if rtl and expected_sha is None:
+        raise ValueError("Verilator replay requires --expected-sha from the reference run")
+    head = git_output("rev-parse", "HEAD")
+    if not head or not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise ValueError("cannot resolve source commit")
+    if expected_sha is not None and head != expected_sha:
+        raise ValueError(f"source commit mismatch: expected {expected_sha}, found {head}")
+    pin = verify_verilator() if rtl else None
     out.parent.mkdir(parents=True, exist_ok=True)
     out.mkdir(exist_ok=False)  # immutable per-run record
     started = dt.datetime.now(dt.timezone.utc).isoformat()
     evidence = {
         "schema_version": 1, "qualification": "exploratory_only",
         "profile": name, "command": profile["command"], "cwd": str(ROOT),
-        "git_sha": git_output("rev-parse", "HEAD"),
+        "git_sha": head, "expected_sha": expected_sha,
         "git_branch": git_output("branch", "--show-current"),
         "tracked_tree_dirty": bool(dirty),
         "started_at_utc": started,
@@ -129,6 +138,7 @@ def run_profile(name: str, profile: dict, out: Path, *, allow_dirty: bool = Fals
     }
     if pin:
         evidence["verilator_pin"] = pin
+    child = None
     began = time.monotonic()
     try:
         with (out / "stdout-stderr.log").open("w", encoding="utf-8") as log:
@@ -152,6 +162,15 @@ def run_profile(name: str, profile: dict, out: Path, *, allow_dirty: bool = Fals
         evidence["exit_code"] = 127
         (out / "launch-error.txt").write_text(str(exc) + "\n")
     finally:
+        end_head = git_output("rev-parse", "HEAD")
+        end_dirty = git_output("status", "--porcelain", "--untracked-files=no")
+        evidence["git_sha_after"] = end_head
+        evidence["tracked_tree_dirty_after"] = None if end_dirty is None else bool(end_dirty)
+        evidence["child_exit_code"] = child.returncode if child is not None else None
+        if end_head != head or end_dirty is None or (end_dirty and not allow_dirty):
+            evidence["source_error"] = "source revision changed or tracked tree no longer verified"
+            if evidence["exit_code"] == 0:
+                evidence["exit_code"] = 2
         evidence["elapsed_s"] = round(time.monotonic() - began, 3)
         evidence["finished_at_utc"] = dt.datetime.now(dt.timezone.utc).isoformat()
         (out / "run.json").write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n")
@@ -162,6 +181,7 @@ def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--profile")
     p.add_argument("--out", type=Path)
+    p.add_argument("--expected-sha", help="full reference checkout SHA (required for Verilator)")
     p.add_argument("--allow-dirty", action="store_true")
     p.add_argument("--audit", action="store_true",
                    help="validate recipe schema without running commands")
@@ -179,7 +199,7 @@ def main() -> int:
             raise ValueError("unknown profile: " + args.profile)
         out = safe_output_dir(ROOT / ".tools/debug-runs", args.out)
         result = run_profile(args.profile, profiles[args.profile], out,
-                             allow_dirty=args.allow_dirty)
+                             allow_dirty=args.allow_dirty, expected_sha=args.expected_sha)
     except (ValueError, OSError) as exc:
         p.exit(2, f"FAIL: debug evidence: {exc}\n")
     print(f"DEBUG: {args.profile} exit={result}; evidence={out}; not a qualification gate")

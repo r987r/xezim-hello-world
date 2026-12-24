@@ -44,6 +44,13 @@ python3 tools/debug_repro.py --profile regression-unit \
   --out .tools/debug-runs/regression-audit-001
 ```
 
+For Verilator replays, copy the full 40-character checkout commit from the
+reference job into `REFERENCE_SHA`. A PR job can test a merge commit.
+The runner checks the revision before probing the compiler and again after
+execution. A changed commit or unavailable Git status fails the replay even
+with `--allow-dirty`. Inspect `git_sha_after`, `tracked_tree_dirty_after` and
+`child_exit_code` in `run.json` to distinguish source drift from test failure.
+
 The runner rejects modified tracked source by default, requires an explicit
 `--allow-dirty` for controlled A/B experiments, refuses to overwrite existing
 run evidence, enforces timeouts (including termination of spawned POSIX
@@ -62,7 +69,8 @@ PCIe TLP/AXI bridge, FlooNoC and SRAM with a modeled host link, **not**
 the independent Gen1 digital PIPE on PR #232. Run it with:
 
 ```bash
-python3 tools/debug_repro.py --profile chip-pcie-host \\
+python3 tools/debug_repro.py --profile chip-pcie-host \
+  --expected-sha "${REFERENCE_SHA:?Set the full checkout SHA from the reference CI log}" \
   --out .tools/debug-runs/pcie-host-001
 ```
 

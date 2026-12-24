@@ -10,6 +10,10 @@ from unittest import mock
 from tools import debug_repro
 
 
+def clean_git(*args):
+    return "a" * 40 if args[0] == "rev-parse" else ""
+
+
 class DebugRecipeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -44,11 +48,43 @@ class DebugRecipeTests(unittest.TestCase):
             fake.write_text("#!/bin/sh\nexit 0\n")
             fake.chmod(0o755)
             with mock.patch.object(debug_repro.shutil, "which", return_value=str(fake)), \
-                    mock.patch.object(debug_repro, "git_output", return_value=""), \
+                    mock.patch.object(debug_repro, "git_output", side_effect=clean_git), \
                     mock.patch.object(debug_repro.subprocess, "Popen") as launch:
                 with self.assertRaisesRegex(ValueError, "fingerprint"):
-                    debug_repro.run_profile("chip-pcie-host", profile, Path(tmp) / "run")
+                    debug_repro.run_profile("chip-pcie-host", profile, Path(tmp) / "run", expected_sha="a"*40)
                 launch.assert_not_called()
+
+    def test_reference_required_before_verilator_probe_even_for_dirty_experiments(self):
+        profile = debug_repro.load_profiles(debug_repro.ROOT / "config/debug.yaml")["chip-pcie-host"]
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(debug_repro, "git_output", side_effect=clean_git), \
+                mock.patch.object(debug_repro, "verify_verilator") as probe, \
+                mock.patch.object(debug_repro.subprocess, "Popen") as launch:
+            out = Path(tmp) / "run"
+            for sha in (None, "", "a" * 7, "b" * 40):
+                with self.subTest(sha=sha), self.assertRaisesRegex(ValueError, "expected-sha|mismatch"):
+                    debug_repro.run_profile("chip-pcie-host", profile, out,
+                                            expected_sha=sha, allow_dirty=True)
+            probe.assert_not_called()
+            launch.assert_not_called()
+            self.assertFalse(out.exists())
+
+    def test_post_run_source_drift_preserves_child_result(self):
+        for final, status, child in (("b"*40, "", 0), ("a"*40, " M rtl.sv", 0),
+                                     ("a"*40, None, 0), (None, "", 7)):
+            with self.subTest(final=final, status=status, child=child), \
+                    tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(debug_repro, "git_output",
+                                      side_effect=["", "a"*40, "main", final, status]):
+                out = Path(tmp) / "run"
+                profile = {"command": [sys.executable, "-c", f"raise SystemExit({child})"],
+                           "timeout_s": 5}
+                result = debug_repro.run_profile("unit", profile, out, expected_sha="a"*40)
+                record = json.loads((out / "run.json").read_text())
+                self.assertEqual(result, child or 2)
+                self.assertEqual(record["child_exit_code"], child)
+                self.assertEqual(record["git_sha_after"], final)
+                self.assertIn("source_error", record)
 
     def test_no_path_escape(self):
         root = debug_repro.ROOT / ".tools/debug-runs"
@@ -61,7 +97,7 @@ class DebugRecipeTests(unittest.TestCase):
     def test_cannot_overwrite_existing_evidence(self):
         with tempfile.TemporaryDirectory(dir=debug_repro.ROOT / ".tools") as temporary:
             output = Path(temporary)
-            with mock.patch.object(debug_repro, "git_output", return_value=""):
+            with mock.patch.object(debug_repro, "git_output", side_effect=clean_git):
                 with self.assertRaises(FileExistsError):
                     debug_repro.run_profile("x", {"command": [sys.executable, "-c", "pass"],
                                                    "timeout_s": 5}, output)
@@ -80,7 +116,7 @@ class DebugRecipeTests(unittest.TestCase):
             output = Path(temporary) / "failed"
             profile = {"command": [sys.executable, "-c", "import sys; print('failed');sys.exit(7)"],
                        "timeout_s": 5, "tool_versions": ["python3"]}
-            with mock.patch.object(debug_repro, "git_output", return_value=""):
+            with mock.patch.object(debug_repro, "git_output", side_effect=clean_git):
                 result = debug_repro.run_profile("failure", profile, output)
             self.assertEqual(result, 7)
             record = json.loads((output / "run.json").read_text())
@@ -104,7 +140,7 @@ class DebugRecipeTests(unittest.TestCase):
             )
             profile = {"command": [sys.executable, "-c", launcher, str(childpid)],
                        "timeout_s": 1}
-            with mock.patch.object(debug_repro, "git_output", return_value=""):
+            with mock.patch.object(debug_repro, "git_output", side_effect=clean_git):
                 self.assertEqual(debug_repro.run_profile("timeout", profile, output), 124)
             record = json.loads((output / "run.json").read_text())
             self.assertTrue(record["timed_out"])
@@ -122,7 +158,7 @@ class DebugRecipeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=debug_repro.ROOT / ".tools") as temporary:
             output = Path(temporary) / "success"
             profile = {"command": [sys.executable, "-c", "print('smoke')"], "timeout_s": 5}
-            with mock.patch.object(debug_repro, "git_output", return_value=""):
+            with mock.patch.object(debug_repro, "git_output", side_effect=clean_git):
                 result = debug_repro.run_profile("smoke", profile, output)
             self.assertEqual(result, 0)
             record = json.loads((output / "run.json").read_text())
