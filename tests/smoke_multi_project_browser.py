@@ -166,6 +166,13 @@ def main():
             assert bool(legacy_link) == (item["config"] == "config/soc.yaml")
             if not legacy_link:
                 assert "Unmeasured is not zero" in fabric.text
+                if (project_json.get("native_boot") or {}).get("traffic"):
+                    toggle = browser.find_element(By.ID, "fabric-expand")
+                    toggle.click()
+                    assert toggle.get_attribute("aria-expanded") == "true"
+                    steps = browser.find_elements(By.CSS_SELECTOR, "tr.fabric-step-row")
+                    assert steps and all(row.is_displayed() for row in steps), pid
+                    toggle.click()
                 for link in source["networks"].get("direct_data",{}).get("links",[]):
                     assert link["name"] in fabric.text
             fabric.find_element(By.CSS_SELECTOR, 'a[href="address-map.html"]').click()

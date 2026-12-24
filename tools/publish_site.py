@@ -2196,7 +2196,7 @@ def project_fabric_page(project, measured=None, *, detailed=False):
 
     timing = ('No published project-qualified Fabric latency. Unmeasured is not zero.')
     if detailed:
-        timing = 'See the route matrix above for project-qualified timing and source status.'
+        timing = 'See the route matrix above for timing and source status. Unmeasured is not zero.'
     detail=''
     if measured is not None:
         count=measured['current_measured_routes']
@@ -2288,7 +2288,7 @@ def project_traffic_views(base, project, boot, repository, sha):
     entry["seed"] = seed
     prefix = escape(relative.as_posix(), quote=True)
     provenance = (
-        '<section class="card" id="project-axi-source"><h2>SuperNoC run details</h2>'
+        '<section class="card" id="project-axi-source" style="overflow-wrap:anywhere"><h2>SuperNoC run details</h2>'
         f'<p>Verilator seed <code>{int(seed)}</code> · Attempt {int(boot["attempt"])} · '
         f'<a href="{prefix}/axi-transactions.json">AXI capture</a> · '
         f'<a href="{prefix}/traffic-result.json">Benchmark and source hashes</a></p>'
