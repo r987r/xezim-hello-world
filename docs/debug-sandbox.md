@@ -74,6 +74,28 @@ python3 tools/debug_repro.py --profile chip-pcie-host \
   --out .tools/debug-runs/pcie-host-001
 ```
 
+### Trained Gen1 host to SRAM
+
+Use a fresh, clean Linux checkout with the pinned Verilator, Bender, GNU Make,
+C++ compiler and upstream Git access. The connected-memory workflow and the
+debug profile share the build, SCN-C plan, original host and byte checks.
+This exercises the local PCIe0 NoC and SRAM independently of CPU boot.
+
+```bash
+python3 -m pip install PyYAML==6.0.3 fusesoc==2.4.4 edalize==0.6.1
+python3 tools/debug_repro.py --profile pcie-gen1-connected \
+  --expected-sha "${REFERENCE_SHA:?Set the checkout SHA from CI}" \
+  --out .tools/debug-runs/gen1-001
+```
+
+The log prints the reserved workspace under `.tools/runs`. Keep that directory
+with the debug record. The baseline, `stalled-cpl` and `stalled-requests` each
+have a simulation log, `link.fst` and checked JSON on success. To repeat the
+randomized case, export `PCIE_REQUEST_DELAYS` with the two space-separated
+values from `stalled-requests/delays.txt` before launching in a fresh checkout.
+They count injected write and read cycles at the request adapter. Natural
+bridge stalls are excluded. The completion is held for eight additional cycles.
+
 The canonical regression still owns simulator PASS/FAIL and keeps its existing
 per-test traces/reports in the original canonical run directory printed by
 the runner under `.tools/runs/`; the debug

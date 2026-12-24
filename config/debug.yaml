@@ -17,5 +17,8 @@ profiles:
     command: [python3, tools/regress.py, chip-pcie-host]
     timeout_s: 2400
     tool_versions: [python3, verilator]
-# Real Gen1 PIPE + independent host is separately qualified on PR #232.
-# This profile reuses the existing mainline RTL regression unchanged.
+  pcie-gen1-connected:
+    description: Original trained Gen1 host to local PCIe0 NoC and SRAM with FST and stalled replays.
+    command: [bash, tools/pcie_connected_replay.sh]
+    timeout_s: 3600
+    tool_versions: [python3, verilator]

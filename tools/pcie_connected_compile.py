@@ -130,7 +130,7 @@ def compile_connected(sim, out, inputs):
     host=root/'.tools/pcie_host_pcievhost/verilog'
     obj=root/'.tools/pcie-connected-obj'/identity['run_id']
     obj.mkdir(parents=True, exist_ok=False)
-    args=['verilator','--binary','--timing','-j','4','-Wno-fatal',
+    args=['verilator','--binary','--timing','--trace-fst','--trace-depth','2','-j','4','-Wno-fatal',
           '-DVPROC_SV','-DPCIE_CONNECTED_MEM','-GSIM_FORCE_FAST_LTSSM=1',
           '-GVERIFY_REAL_MEM_WRITE=1','--top-module','test',
           '--Mdir',str(obj),'--prefix','Vtop']
