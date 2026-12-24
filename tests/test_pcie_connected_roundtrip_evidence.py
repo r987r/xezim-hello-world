@@ -25,12 +25,12 @@ def fixture():
 
 
 class ConnectedRoundtripEvidenceTests(unittest.TestCase):
-    def assess(self, text, *, qualified_bar=True):
+    def assess(self, text, *, qualified_bar=True, require_stall=False):
         # This mocks ONLY the independently unit-tested BAR config validator,
         # never an actual original host simulation or qualification job.
         with patch.object(evidence, "bar_check",
                           return_value={"qualified_over_link_bar0": qualified_bar}):
-            return evidence.check(text)
+            return evidence.check(text, require_stall=require_stall)
 
     def test_structural_fixture_for_negative_mutations_only(self):
         record = self.assess(fixture())
@@ -65,6 +65,22 @@ class ConnectedRoundtripEvidenceTests(unittest.TestCase):
             with self.subTest(change=before):
                 self.assertFalse(self.assess(source.replace(before,after))[
                     "qualified_connected_memory_roundtrip"])
+
+    def test_stall_is_required_only_for_the_second_replay(self):
+        marker = "PCIE_CONNECTED_CPL_STALL: cycles=8 stable=1 accepted=1"
+        lines = fixture().splitlines()
+        lines.insert(5, marker)
+        stalled = "\n".join(lines)
+        key = "qualified_connected_memory_roundtrip"
+        self.assertTrue(self.assess(stalled, require_stall=True)[key])
+        self.assertFalse(self.assess(stalled)[key])
+        for bad in (fixture(), marker + "\n" + fixture(), fixture() + "\n" + marker,
+                    stalled + "\n" + marker, stalled.replace("cycles=8", "cycles=7"),
+                    stalled.replace("stable=1", "stable=0"),
+                    stalled.replace("accepted=1", "accepted=0"),
+                    stalled.replace("tag=7 status=0", "tag=7 status=1")):
+            with self.subTest(log=bad):
+                self.assertFalse(self.assess(bad, require_stall=True)[key])
 
     def test_bar0_original_host_validation_is_not_optional(self):
         self.assertFalse(self.assess(fixture(),qualified_bar=False)[

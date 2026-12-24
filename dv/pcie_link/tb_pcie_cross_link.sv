@@ -273,12 +273,45 @@ module test #(
     );
     // Return genuine read completion from the existing SRAM/AXI bridge to
     // the ORIGINAL OpenPCIe endpoint transmitter. The RC must accept it.
+    // Stall the bridge side only in the second replay. Gate both handshake
+    // directions so the serializer cannot consume a beat hidden from the bridge.
+    wire reply_ready;
+    bit stall_test;
+    initial stall_test = $test$plusargs("stall_bridge_cpl");
+    logic [3:0] held_cycles;
+    logic accepted;
+    wire hold_reply = stall_test && held_cycles < 4'd8;
+    assign cpl_ready = reply_ready && !hold_reply;
+    wire [195:0] reply_bits = {cpl_hdr,cpl_data,cpl_strb,cpl_sop,cpl_eop};
+    logic [195:0] first_reply;
+    always @(posedge core_clk) begin
+      if (!nreset) begin
+        held_cycles <= 0;
+        accepted <= 0;
+        first_reply <= '0;
+      end else if (stall_test) begin
+        if (held_cycles != 0 && !accepted &&
+            (cpl_valid !== 1'b1 || reply_bits !== first_reply))
+          $fatal(1,"bridge withdrew or changed stalled CplD before acceptance");
+        if (cpl_valid && !cpl_ready) begin
+          if (held_cycles == 0) first_reply <= reply_bits;
+          if (held_cycles == 8) $fatal(1,"serializer did not release CplD");
+          held_cycles <= held_cycles + 1'b1;
+        end
+        if (cpl_valid && cpl_ready) begin
+          if (accepted || held_cycles != 8)
+            $fatal(1,"duplicate or premature CplD acceptance");
+          accepted <= 1;
+          $display("PCIE_CONNECTED_CPL_STALL: cycles=%0d stable=1 accepted=1",held_cycles);
+        end
+      end
+    end
     openpcie_cpl_to_axis u_mem_reply (
       .clk_i(core_clk), .rst_i(~nreset),
       .cpl_data_i(cpl_data), .cpl_strb_i(cpl_strb),
-      .cpl_hdr_i(cpl_hdr), .cpl_valid_i(cpl_valid),
+      .cpl_hdr_i(cpl_hdr), .cpl_valid_i(cpl_valid && !hold_reply),
       .cpl_sop_i(cpl_sop), .cpl_eop_i(cpl_eop),
-      .cpl_ready_o(cpl_ready),
+      .cpl_ready_o(reply_ready),
       .m_data_o(ep_tx_tlp_data), .m_keep_o(ep_tx_tlp_keep),
       .m_valid_o(ep_tx_tlp_valid), .m_last_o(ep_tx_tlp_last),
       .m_user_o(ep_tx_tlp_user), .m_ready_i(ep_tx_tlp_ready),
