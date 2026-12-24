@@ -50,8 +50,7 @@ run evidence, enforces timeouts (including termination of spawned POSIX
 process groups), and retains `run.json` plus combined
 `stdout-stderr.log`. It records exact commit, branch, dirty flag, command,
 UTC timestamps, tool versions and `SEED` as a value only when actually supplied
-(otherwise `seed: null`). Tool versions are **observed**, not yet required to
-match CI; simulator parity enforcement belongs to #251.
+(otherwise `seed: null`). Verilator recipes require the pinned compiler and record the verified SHA-256 fingerprints in `run.json`. Other tool versions are recorded for comparison.
 A child failure remains a failure; even a zero exit is marked
 `qualification: exploratory_only`. The original Cocotb/scoreboard gate must
 still be evaluated by the existing CI procedure.
@@ -92,7 +91,23 @@ sessions have a 45-minute plan limit. The snapshots are per-VM caches, not
 source-of-truth. Always stop on completion and avoid committing `.tools/`
 or `build/`.
 
-**Toolchain audit before RTL (manual until #251):**
+### Install the Linux x86-64 simulator
+
+From a clean checkout with Bash, curl, tar, Python 3 and PyYAML, run the installer once.
+It checks the archive SHA-256 before extraction and refuses to replace an existing installation.
+
+```bash
+bash tools/bootstrap_debug_verilator.sh
+export PATH="$PWD/.tools/oss-cad-20261223/bin:$PATH"
+python3 -c 'from tools.debug_repro import verify_verilator; print(verify_verilator())'
+```
+
+Repeat the PATH export in each new shell. Leave `VERILATOR_BIN` and
+`VERILATOR_ROOT` unset. The wrapper checks the launchers, native executable
+and exact revision before starting a Verilator profile, including dirty-tree runs.
+The full-chip recipe still requires its normal IP and compiler prerequisites.
+
+**Toolchain audit before RTL**
 
 ```bash
 git rev-parse HEAD
@@ -131,9 +146,7 @@ integrating the repair into selected production SoC RTL.
 ## Audit & open gates
 
 - **Source provenance:** frozen lockfile, applied source diff and exact
-  simulator versions. The current generic wrapper records version strings,
-  but does not yet enforce simulator/image parity or pin RTL provider overlays;
-  those must be verified by existing source-pinned workflows until #251.
+  simulator versions. The wrapper verifies the Verilator distribution. The base VM image and RTL provider overlays still require separate provenance checks under #251.
 - **Test authenticity:** original driver + scoreboard, byte-for-byte readback,
   real completions, positive and negative tests. `PASS` must not come from
   a watchdog exit or elaboration alone.
