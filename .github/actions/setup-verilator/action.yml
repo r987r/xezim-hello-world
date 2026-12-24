@@ -1,14 +1,27 @@
 name: Install Verilator
-description: Install the December 23 Verilator snapshot
+description: Select and verify the CI simulator
+inputs:
+  use_distribution:
+    description: Use Ubuntu 24.04 Verilator for long-running regressions
+    default: "false"
 runs:
   using: composite
   steps:
-    - uses: YosysHQ/setup-oss-cad-suite@v4
+    - if: inputs.use_distribution == 'true'
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y --no-install-recommends verilator
+        verilator --version | grep -F 'Verilator 5.020 '
+    - if: inputs.use_distribution != 'true'
+      uses: YosysHQ/setup-oss-cad-suite@v4
       with:
         version: '2026-12-23'
         github-token: ${{ github.token }}
-    - shell: bash
+    - if: inputs.use_distribution != 'true'
+      shell: bash
       run: |
         set -eo pipefail
         verilator --version | tee "$RUNNER_TEMP/verilator-version"
-        grep -F 'Verilator 5.055' "$RUNNER_TEMP/verilator-version"
+        echo 'SOC_FAST_NATIVE_BUILD=1' >> "$GITHUB_ENV"
+        grep -F 'Verilator 5.055 devel rev v5.054-687-gcb98c223d ' "$RUNNER_TEMP/verilator-version"

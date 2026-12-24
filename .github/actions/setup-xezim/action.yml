@@ -1,5 +1,5 @@
 name: Install pinned Xezim
-description: Verify release assets or test an unpublished pin on a pull request
+description: Verify release assets or build the verified tag before publication
 runs:
   using: composite
   steps:
@@ -15,7 +15,7 @@ runs:
           gh release download "$XEZIM_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
             --pattern "$XEZIM_ASSET_NAME" --pattern "$XEZIM_ASSET_NAME.sha256" --dir .tools/bin
           (cd .tools/bin && sha256sum -c "$XEZIM_ASSET_NAME.sha256")
-        elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+        elif [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
           # Exercise a new pin before the manual publish workflow runs.
           if ! command -v llvm-ar >/dev/null || ! command -v clang >/dev/null; then
             sudo apt-get update -qq

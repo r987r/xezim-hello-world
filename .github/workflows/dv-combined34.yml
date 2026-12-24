@@ -72,6 +72,11 @@ on:
       - 'sw/integration/**'
       - 'tests/test_combined34.py'
   workflow_dispatch:
+    inputs:
+      december_verilator:
+        description: Test the December 23 OSS CAD Suite within the normal runtime budget
+        type: boolean
+        default: false
 
 concurrency:
   group: dv-combined34-${{ github.event.pull_request.number || github.ref }}
@@ -127,6 +132,8 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
       - uses: ./.github/actions/setup-verilator
+        with:
+          use_distribution: ${{ !inputs.december_verilator }}
       - name: Install pinned RTL/VIP/DFII toolchains
         run: |
           set -euo pipefail

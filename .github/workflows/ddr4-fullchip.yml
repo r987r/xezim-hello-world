@@ -33,6 +33,11 @@ on:
       - 'Bender.yml'
       - '.github/workflows/ddr4-fullchip.yml'
   workflow_dispatch:
+    inputs:
+      december_verilator:
+        description: Test the December 23 OSS CAD Suite within the normal runtime budget
+        type: boolean
+        default: false
 
 concurrency:
   group: ddr-b-fullchip-${{ github.event.pull_request.number || github.ref }}
@@ -54,6 +59,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - uses: ./.github/actions/setup-verilator
+        with:
+          use_distribution: ${{ !inputs.december_verilator }}
       - name: Install pinned CPU/DMA/NoC and DDR generator dependencies
         run: |
           set -euo pipefail

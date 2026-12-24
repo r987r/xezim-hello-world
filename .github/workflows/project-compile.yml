@@ -37,6 +37,11 @@ on:
       - 'tools/socgen.py'
       - '.github/workflows/project-compile.yml'
   workflow_dispatch:
+    inputs:
+      december_verilator:
+        description: Test the December 23 OSS CAD Suite within the normal runtime budget
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -72,6 +77,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - uses: ./.github/actions/setup-verilator
+        with:
+          use_distribution: ${{ !inputs.december_verilator }}
       - name: Install pinned upstream RTL and shared generator
         run: |
           python3 -m pip install -r requirements.txt

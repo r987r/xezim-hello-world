@@ -17,6 +17,11 @@ on:
       - 'tools/run_workspace.py'
       - '.github/workflows/ethernet-mvp.yml'
   workflow_dispatch:
+    inputs:
+      december_verilator:
+        description: Test the December 23 OSS CAD Suite within the normal runtime budget
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -104,6 +109,8 @@ jobs:
         with:
           python-version: '3.12'
       - uses: ./.github/actions/setup-verilator
+        with:
+          use_distribution: ${{ !inputs.december_verilator }}
       - name: Fetch pinned PULP AXI and FlooNoC RTL
         run: |
           python3 -m pip install -r requirements.txt
@@ -180,6 +187,8 @@ jobs:
         with:
           python-version: '3.12'
       - uses: ./.github/actions/setup-verilator
+        with:
+          use_distribution: ${{ !inputs.december_verilator }}
       - name: Install pinned Ethernet/CPU/AXI/FlooNoC tools and VIPs
         run: |
           set -euo pipefail
@@ -242,6 +251,8 @@ jobs:
         with:
           python-version: '3.12'
       - uses: ./.github/actions/setup-verilator
+        with:
+          use_distribution: ${{ !inputs.december_verilator }}
       - name: Install pinned RTL, simulation VIP and LLVM RV32I toolchain
         run: |
           set -euo pipefail
