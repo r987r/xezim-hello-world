@@ -125,7 +125,7 @@ jobs:
             .tools/project-smoke/${{ matrix.project }}/native-sim.log
           include-hidden-files: true
           if-no-files-found: warn
-      - name: Archive only the project boot verdict and native logs for Pages
+      - name: Archive project boot and measured AXI evidence for Pages
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -135,5 +135,5 @@ jobs:
             .tools/project-smoke/${{ matrix.project }}/native-build.log
             .tools/project-smoke/${{ matrix.project }}/native-sim.log
             .tools/project-smoke/${{ matrix.project }}/axi-transactions.json
-            .tools/project-smoke/${{ matrix.project }}/fabric-benchmark-plan.json
+            .tools/project-smoke/${{ matrix.project }}/traffic-result.json
           if-no-files-found: ignore

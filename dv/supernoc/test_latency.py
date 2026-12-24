@@ -9,7 +9,7 @@ from pathlib import Path
 
 import cocotb
 from dv.common.fabric_latency import execute
-from dv.supernoc.test_supernoc import setup, bounded
+from dv.supernoc.test_supernoc import CONTRACT, setup, bounded
 from tools.fabric_benchmark import config, plan, intent
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,14 +19,14 @@ ROOT = Path(__file__).resolve().parents[2]
 async def unloaded_fabric_latency(dut):
     plan_file = Path(os.environ["SOC_RUN_PLAN"])
     run = json.loads(plan_file.read_text())
-    manifest = json.loads((ROOT/run["report"]["axi"]["actors"]).read_text())
+    manifest = CONTRACT
     profile = config(ROOT)
     cases = plan(manifest, profile)
     declaration = intent(cases, profile, "supernoc-latency")
     (plan_file.parent/"fabric-benchmark-plan.json").write_text(
         json.dumps(declaration,indent=2,sort_keys=True)+"\n")
 
-    masters, sinks, memory = await setup(dut, manifest)
+    masters, sinks, memory = await setup(dut)
     if run.get("ordering"):
         await check_ordering(dut, run["ordering"], masters, sinks, memory)
     warmup_count, measured_count = await execute(

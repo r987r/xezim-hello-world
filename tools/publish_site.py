@@ -958,6 +958,10 @@ def collect_project_boot(client, config, folder, run, artifact, projects,
         if tested_sha != site_sha and verified_pr_tree_equivalent(
                 client,run,tested_sha,site_sha,tree_cache):
             record["equivalent_site_sha"]=site_sha
+        if result.get("traffic"):
+            record["traffic"] = True
+            record["workflow_conclusion"] = run["conclusion"]
+            record["recorded_at"] = run.get("created_at", "")
         dump(target/'verified-boot.json',record)
     except (ValueError,OSError,zipfile.BadZipFile):
         shutil.rmtree(target,ignore_errors=True)
@@ -2149,7 +2153,7 @@ def architecture_compiler_links(entries, base, repository):
             f'<p class="muted">{details}</p>{content}</details>')
 
 
-def project_fabric_page(project, measured=None):
+def project_fabric_page(project, measured=None, *, detailed=False):
     """Render declared project connectivity, never an inferred timing matrix."""
     design=project['design']
     nets=design['networks']
@@ -2191,6 +2195,8 @@ def project_fabric_page(project, measured=None):
                         for row in entries)+'</tbody></table></div>')
 
     timing = ('No published project-qualified Fabric latency. Unmeasured is not zero.')
+    if detailed:
+        timing = 'See the route matrix above for project-qualified timing and source status.'
     detail=''
     if measured is not None:
         count=measured['current_measured_routes']
@@ -2213,6 +2219,72 @@ def project_fabric_page(project, measured=None):
                   'No FlooGen networks configured.')+
             '<p><a href="address-map.html">This project’s address map</a> · '
             '<a href="runs.html">This project’s test results</a></p></section>')
+
+
+def project_traffic_views(base, project, boot, repository, sha):
+    """Rebuild trusted viewers from a project-owned, digest-checked capture."""
+    import axi_report
+    import fabric_report
+    import protocol_report
+    relative = Path(boot["traffic"])
+    folder = base/relative
+    receipt = json.loads((folder/"traffic-result.json").read_text())
+    capture = json.loads((folder/"axi-transactions.json").read_text())
+    axi_report.render_report(capture, folder/"report.html")
+    protocols = protocol_report.build(folder, {"report": {}, "target": "supernoc-latency",
+                                               "engine": "cocotb-verilator"}, axi_payload=capture)
+    dump(folder/"protocol-transactions.json", protocols)
+    target = "supernoc-latency"
+    entry = dict(project_id=project["id"], target=target, source_sha=boot["tested_sha"],
+                 canonical_id=project["id"] + "/" + target, passed=True,
+                 path=(relative/"report.html").as_posix(), axi=True, simulator="verilator",
+                 workflow="Selected project SuperNoC RTL", workflow_url=boot["run_url"],
+                 run_id=boot["run_id"], attempt=boot["attempt"], recorded_at=boot["recorded_at"],
+                 protocols=["axi4"], protocol_observations=len(protocols["records"]),
+                 protocol_links=protocol_link_catalog(protocols),
+                 observations=len(capture["sections"]["axi"]["transactions"]),
+                 assets=["axi-transactions.json"], fabric_scope="connected_noc",
+                 verified_site_source_sha=boot.get("equivalent_site_sha"))
+    dump(folder/"fabric-benchmark-plan.json", receipt["benchmark"])
+    dump(folder/"fabric-benchmark-evidence.json", receipt["proof"])
+    fabric = receipt["fabric"]
+    for route in fabric["routes"]:
+        route["one_beat_observations"] = []
+        route["one_beat_stage_observations"] = []
+    fabric_report.attach_one_beat_observations(fabric, [entry], base, sha)
+    dump(base/"data/fabric.json", fabric)
+    viewer = (ROOT/"tools/templates/site_fabric.html").read_text()
+    viewer = viewer[:viewer.index('<p class="scope-note">')] + (
+        '<p class="scope-note">Selected SuperNoC RTL with AXI agents and sparse memory. '
+        'Unmeasured is not zero. Device, GMII and TLP timing remain unqualified.</p>'
+        '<div class="actions"><a href="architecture.html">Architecture</a>'
+        '<a href="data/fabric.json">Download fabric report JSON</a></div>') + viewer[
+            viewer.index('</div>', viewer.index('<div class="actions">'))+6:]
+    viewer = viewer.replace("__FABRIC_DATA__", json.dumps(fabric, separators=(",", ":")).replace("<", "\\u003c"))
+    workflow = dict(id=entry["run_id"], label=entry["workflow"], html_url=boot["run_url"],
+                    created_at=entry["recorded_at"], head_sha=entry["source_sha"], status="completed", conclusion=boot["workflow_conclusion"])
+    tests = {target: dict(engine="cocotb-verilator", top="supernoc_tb", report={"axi": True},
+                          **{"pass": "All allowed AXI windows, responses, bytes and stage samples"})}
+    phases = {"init": ["Bind project AXI agents, reset and install passive monitors"],
+              "run": ["Warm each route and measure serial single-beat transfers"],
+              "check": ["Check status, target bytes and complete per-mesh timing"]}
+    if receipt.get("ordering"):
+        phases["run"].insert(0, "Stall DDR and issue ID 1 reads to DDR then CPU SRAM from both initiators")
+        phases["check"].append("Check ID 1 responses and byte order on each initiator")
+    intent = dict(module="dv/supernoc/test_latency.py", context=capture["run"]["context"],
+                  declared_actions=sum(map(len, phases.values())), acceptance=tests[target]["pass"],
+                  phases={key: [dict(label=line, kind="required_milestone",
+                                     source="tools/project_traffic.py") for line in lines]
+                          for key, lines in phases.items()})
+    dataset = dict(repository=repository, source_sha=sha, tests=tests, entries=[entry],
+                   test_intents={target: intent},
+                   runs=[workflow], notes=[], test_names={target: entry["canonical_id"]})
+    template = (ROOT/"tools/templates/site_runs.html").read_text()
+    traffic_js = (ROOT/"tools/templates/site_runs_traffic.js").read_text()
+    runs = capture_reader(template.replace("__RUN_TRAFFIC_JS__", traffic_js))
+    runs = runs.replace('href="docs/repository-map.html"', 'href="files.html"')
+    runs = runs.replace("__SITE_DATA__", json.dumps(dataset, separators=(",", ":")).replace("<", "\\u003c"))
+    return dict(entry, path=f"projects/{project['id']}/" + entry["path"]), viewer, runs
 
 
 def project_pages(output, projects, entries, repository, sha, *, boots=None, default_fabric=None):
@@ -2325,6 +2397,10 @@ def project_pages(output, projects, entries, repository, sha, *, boots=None, def
         if not (published or compiled_ci):
             boot_status = ''
             boot = None
+        fabric_view = runs_view = ""
+        if boot and boot.get("traffic"):
+            entry, fabric_view, runs_view = project_traffic_views(base, project, boot, repository, sha)
+            selected = [entry, *selected]
         data = dict(project, native_boot=boot, runs=[
             {'target': e.get('target'), 'path': e.get('path'),
              'source_sha': e.get('source_sha'), 'passed': e.get('passed')}
@@ -2430,7 +2506,13 @@ def project_pages(output, projects, entries, repository, sha, *, boots=None, def
         else:
             runs = ('<p class="empty">No project-qualified traffic-test rows are published. '
                     'Other project results are not substituted.</p>')
-        runs = boot_status + runs
+        planned = "".join(
+            "<li>" + escape(scope["name"]) + " · " + escape(scope.get("status", "declared"))
+            + " · " + escape(", ".join(scope.get("checks", []))) + "</li>"
+            for scope in project.get("verification_scopes", []))
+        runs = boot_status + runs + runs_view
+        if planned:
+            runs += "<h2>Configured verification scopes</h2><ul>" + planned + "</ul>"
         # Every project uses the exact SAME architecture page and diagram
         # renderer. A project-owned detailed compiler-parsed explorer is an
         # optional drill-down, not an alternate main architecture UI.
@@ -2466,8 +2548,8 @@ def project_pages(output, projects, entries, repository, sha, *, boots=None, def
         pages = {
             'index.html': overview,
             'architecture.html': architecture,
-            'fabric.html': info + nav + project_fabric_page(
-                project,default_fabric if pid==legacy_id else None),
+            'fabric.html': info + nav + fabric_view + project_fabric_page(
+                project,default_fabric if pid==legacy_id else None, detailed=bool(fabric_view)),
             'address-map.html': info + nav + scope + addresses,
             'files.html': info + nav + scope + files_page,
             'runs.html': info + nav + scope + runs,
