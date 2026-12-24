@@ -227,6 +227,12 @@ module test #(
   // The connected-memory job must opt in to the actual pinned sources.
 `ifdef PCIE_CONNECTED_MEM
   generate if (VERIFY_REAL_MEM_WRITE) begin : real_mem_write
+    string trace_path;
+    initial if ($value$plusargs("connected_fst=%s", trace_path)) begin
+      $dumpfile(trace_path);
+      $dumpvars(0, test);
+    end
+
     wire [63:0] req_data;
     wire [127:0] req_hdr;
     wire req_valid, req_sop, req_eop, req_ready;
@@ -252,13 +258,54 @@ module test #(
       .tlp_eop_o(req_eop), .tlp_ready_i(req_ready),
       .accepted_count_o(received_beats), .emitted_count_o(emitted_requests)
     );
+    // Independently delay the two one-beat requests at the adapter output.
+    // The selected counts describe injected cycles, excluding downstream stalls.
+    int unsigned write_delay, read_delay, injected;
+    initial begin
+      if (!$value$plusargs("write_delay=%d", write_delay)) write_delay = 0;
+      if (!$value$plusargs("read_delay=%d", read_delay)) read_delay = 0;
+      if (write_delay > 15 || read_delay > 15)
+        $fatal(1,"request delay must fit within fifteen cycles");
+    end
+    wire bridge_ready;
+    wire [31:0] delay_target = emitted_requests == 0 ? write_delay : read_delay;
+    wire pause_req = injected < delay_target;
+    assign req_ready = bridge_ready && !pause_req;
+    wire [193:0] req_bits = {req_hdr,req_data,req_sop,req_eop};
+    logic [193:0] pending_req;
+    logic pending_valid;
+    always @(posedge core_clk) begin
+      if (!nreset) begin
+        injected <= 0;
+        pending_valid <= 0;
+        pending_req <= '0;
+      end else begin
+        if (pending_valid && (req_valid !== 1'b1 || req_bits !== pending_req))
+          $fatal(1,"request changed or disappeared under backpressure");
+        if (req_valid && !req_ready) begin
+          pending_valid <= 1;
+          pending_req <= req_bits;
+          if (pause_req) injected <= injected + 1;
+        end
+        if (req_valid && req_ready) begin
+          if (emitted_requests > 1 || req_hdr[126] !== (emitted_requests == 0) ||
+              !req_sop || !req_eop || injected != delay_target)
+            $fatal(1,"unexpected request type, sequence or delay");
+          if (injected != 0)
+            $display("PCIE_CONNECTED_REQ_STALL: write=%0d cycles=%0d stable=1 accepted=1",
+                     req_hdr[126], injected);
+          pending_valid <= 0;
+          injected <= 0;
+        end
+      end
+    end
     // A genuine pinned verilog-pcie bridge and generated FlooNoC serve
     // the posted MWr. Read completion return is a separate required gate.
     pcie_noc_tb #(.BAR0_RELOCATE(1'b1)) u_mem_noc (
       .clk(core_clk), .rst(~nreset),
       .rx_req_tlp_data(req_data), .rx_req_tlp_hdr(req_hdr),
-      .rx_req_tlp_valid(req_valid), .rx_req_tlp_sop(req_sop),
-      .rx_req_tlp_eop(req_eop), .rx_req_tlp_ready(req_ready),
+      .rx_req_tlp_valid(req_valid && !pause_req), .rx_req_tlp_sop(req_sop),
+      .rx_req_tlp_eop(req_eop), .rx_req_tlp_ready(bridge_ready),
       .tx_cpl_tlp_data(cpl_data), .tx_cpl_tlp_strb(cpl_strb),
       .tx_cpl_tlp_hdr(cpl_hdr), .tx_cpl_tlp_valid(cpl_valid),
       .tx_cpl_tlp_sop(cpl_sop), .tx_cpl_tlp_eop(cpl_eop),
