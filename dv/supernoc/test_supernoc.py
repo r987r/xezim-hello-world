@@ -37,13 +37,13 @@ async def bounded(operation, context):
         raise AssertionError(f"AXI timeout: {context}") from exc
 
 
-async def setup(dut):
+async def setup(dut, contract=CONTRACT):
     dut.rst_ni.value = 0
     dut.clk_i.value = 0
     attach_observers(dut)
     cocotb.start_soon(Clock(dut.clk_i, 10, units="ns").start())
     sinks, memory, masters = {}, {}, {}
-    for entry in CONTRACT["slaves"]:
+    for entry in contract["slaves"]:
         name = entry["name"]
         # The upstream mapped sparse target avoids AxiRam's 2**64 len()
         # overflow and rejects accesses outside this endpoint's windows.
@@ -52,7 +52,7 @@ async def setup(dut):
             memory[name].register_region(SparseMemoryRegion(region["size"]), region["base"])
         sinks[name] = AxiSlave(AxiBus.from_prefix(dut, name), dut.clk_i, dut.rst_ni,
                               reset_active_level=False, target=memory[name])
-    for entry in CONTRACT["masters"]:
+    for entry in contract["masters"]:
         name = entry["name"]
         masters[name] = AxiMaster(AxiBus.from_prefix(dut, name), dut.clk_i, dut.rst_ni,
                                   reset_active_level=False)
