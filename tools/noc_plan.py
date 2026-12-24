@@ -50,12 +50,13 @@ def profile(name, plane, mgrs, targets, soc, knobs, *, link_managers=()):
         if name == "global_data":
             in_id += (2 - 1).bit_length()  # CPU and DMA behind local compute NoC
         elif soc["networks"].get("direct_data"):
-            # Link NoCs carry the same ID width at ingress and egress. The
-            # local NoC has native initiators with 4-bit IDs and remote links
-            # with 5-bit IDs; preserve the distinction in separate protocols.
+            # FlooGen's AXI chimney uses one axi_in_t for all managers.
+            # Let the direct mesh restore the native target ID width via
+            # its own response metadata. Never resize packed AXI structs.
             if name.startswith("direct_"):
                 in_id += 1
-            out_id += 1
+            else:
+                out_id += 1
         elif name.endswith("_local_data") and name not in {
                 s["name"] + "_local_data" for s in soc["subsystems"] if s["type"] == "memory"}:
             out_id += (2 - 1).bit_length()
@@ -76,16 +77,8 @@ def profile(name, plane, mgrs, targets, soc, knobs, *, link_managers=()):
         raise NoCGenerationError("link managers are data-plane only")
     if link_managers - set(mgrs):
         raise NoCGenerationError("unknown link manager in NoC profile")
-    if link_managers:
-        protocols.append({
-            "name": "axi_link_in", "type": "narrow", "protocol": "AXI4",
-            "data_width": bus["data_bits"], "addr_width": bus["addr_bits"],
-            "id_width": soc["buses"]["data"]["id_bits"] + 1,
-            "user_width": 1, "type_prefix": None,
-        })
     endpoints = [
-        {"name": x, "mgr_port_protocol": [
-            "axi_link_in" if x in link_managers else "axi_in"]}
+        {"name": x, "mgr_port_protocol": ["axi_in"]}
         for x in mgrs
     ]
     for target, windows in targets:

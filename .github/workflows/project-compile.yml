@@ -110,7 +110,7 @@ jobs:
         run: |
           python3 -m pip install 'cocotb==1.9.2' 'cocotbext-axi==0.1.28'
           python3 tools/project_traffic.py "${{ matrix.project }}" || {
-            tail -80 .tools/projects/${{ matrix.project }}/traffic/{build,simulation}.log || true
+            tail -n 80 .tools/projects/${{ matrix.project }}/traffic/{build,simulation}.log || true
             exit 1
           }
       - name: Retain full selected filelist RTL diagnostics and manifests
