@@ -26,6 +26,11 @@ on:
       - 'tools/project_catalog.py'
       - 'tools/project_compile.py'
       - 'tools/project_smoke.py'
+      - 'tools/project_traffic.py'
+      - 'dv/supernoc/**'
+      - 'dv/common/**'
+      - 'tools/fabric_benchmark.py'
+      - 'tools/fabric_report.py'
       - 'tests/test_project_smoke.py'
       - 'tools/project_boot_evidence.py'
       - 'tests/test_project_boot_evidence.py'
@@ -97,6 +102,17 @@ jobs:
         run: python3 -m unittest tests.test_project_smoke tests.test_project_boot_evidence -v
       - name: Simulate selected real CPU cold boot and INIT/RUN/CHECK
         run: python3 tools/project_smoke.py --project "${{ matrix.project }}"
+      - name: Check project AXI routes and unloaded latency on selected RTL
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          MAKEFLAGS: -j4
+          SOC_FAST_NATIVE_BUILD: '1'
+        run: |
+          python3 -m pip install 'cocotb==1.9.2' 'cocotbext-axi==0.1.28'
+          python3 tools/project_traffic.py "${{ matrix.project }}" || {
+            tail -n 80 .tools/projects/${{ matrix.project }}/traffic/{build,simulation}.log || true
+            exit 1
+          }
       - name: Retain full selected filelist RTL diagnostics and manifests
         if: always()
         uses: actions/upload-artifact@v4
@@ -109,7 +125,7 @@ jobs:
             .tools/project-smoke/${{ matrix.project }}/native-sim.log
           include-hidden-files: true
           if-no-files-found: warn
-      - name: Archive only the project boot verdict and native logs for Pages
+      - name: Archive project boot and measured AXI evidence for Pages
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -118,4 +134,6 @@ jobs:
             .tools/project-smoke/${{ matrix.project }}/boot-result.json
             .tools/project-smoke/${{ matrix.project }}/native-build.log
             .tools/project-smoke/${{ matrix.project }}/native-sim.log
+            .tools/project-smoke/${{ matrix.project }}/axi-transactions.json
+            .tools/project-smoke/${{ matrix.project }}/traffic-result.json
           if-no-files-found: ignore

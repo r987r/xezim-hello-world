@@ -36,6 +36,8 @@ def owner(network, subsystem_names):
     for name in sorted(subsystem_names, key=len, reverse=True):
         if network.startswith(name + "_"):
             return name
+    if network.startswith("direct_"):
+        return "direct"
     if network.startswith("global_"):
         return "global"
     raise FabricReportError(f"unknown owning subsystem for {network}")

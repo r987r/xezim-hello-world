@@ -19,7 +19,20 @@ from tools.memory_service import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-CONTRACT = json.loads((ROOT / "gen/supernoc/manifest.json").read_text())
+
+
+def selected_contract():
+    path = ROOT / "gen/supernoc/manifest.json"
+    if os.environ.get("SOC_RUN_PLAN"):
+        run = json.loads(Path(os.environ["SOC_RUN_PLAN"]).read_text())
+        if run.get("project_id") and run.get("top") == "supernoc_tb":
+            path = ROOT / ".tools/projects" / run["project_id"] / "supernoc/manifest.json"
+            if path != ROOT / run["report"]["axi"]["actors"]:
+                raise AssertionError("selected AXI actors do not match the project")
+    return json.loads(path.read_text())
+
+
+CONTRACT = selected_contract()
 
 
 def expected_sink(desc, address, length):

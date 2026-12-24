@@ -85,6 +85,34 @@ class ProjectBootEvidenceTests(unittest.TestCase):
                              cache, run or self.run_data, artifact, self.catalog,
                              site_sha, {}, {})
 
+    def test_reject_incomplete_foreign_or_modified_traffic(self):
+        for extra, reason in [
+            ({"traffic-result.json": "{}"}, "partial project traffic"),
+            ({"traffic-result.json": json.dumps(dict(self.result, project_id="other")),
+              "axi-transactions.json": "{}"}, "traffic identity mismatch"),
+            ({"traffic-result.json": json.dumps(dict(self.result, capture_sha256="f"*64)),
+              "axi-transactions.json": "{}"}, "AXI digest mismatch"),
+        ]:
+            with self.subTest(reason=reason), TemporaryDirectory() as tmp:
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.collect(Path(tmp), logs={**self.logs, **extra})
+                self.assertFalse(list(Path(tmp).rglob("verified-boot.json")))
+
+    def test_both_initiators_must_return_ordered_id_one(self):
+        from project_traffic import validate_ordering
+        spec = dict(monitors=["writer", "reader"], windows=[[64, "ddr"], [32, "sram"]])
+        rows = [dict(monitor=actor, phase="Project direct links: same ID across destinations",
+                     operation=op, address=hex(address), response="0x0", axi_id="0x1",
+                     status="complete", end_ps=i+1)
+                for actor, op in [("writer", "write"), ("writer", "read"), ("reader", "read")]
+                for i, address in enumerate([64, 32])]
+        validate_ordering(spec, rows)
+        for change in ({"axi_id": "0x2"}, {"response": "0x2"}, {"end_ps": 0}):
+            with self.assertRaises(ValueError):
+                validate_ordering(spec, [*rows[:-1], dict(rows[-1], **change)])
+        with self.assertRaises(ValueError):
+            validate_ordering(spec, rows[:-2])
+
     def test_project_boot_renders_only_for_its_owner(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -10,7 +10,8 @@ from project_smoke import ProjectSmokeError, check_native_boot_log
 WORKFLOW = "project-compile.yml"
 RESULT = "boot-result.json"
 LOGS = ("native-build.log", "native-sim.log")
-FILES = {RESULT, *LOGS}
+TRAFFIC = {"traffic-result.json", "axi-transactions.json"}
+FILES = {RESULT, *LOGS, *TRAFFIC}
 HEX64 = re.compile(r"[0-9a-f]{64}")
 HEX40 = re.compile(r"[0-9a-f]{40}")
 
@@ -68,6 +69,27 @@ def validate(folder, project, run, artifact_name):
         except ProjectSmokeError as exc:
             raise ValueError(str(exc)) from exc
         require(observed == result.get("observations"), "native boot observations mismatch")
+    if any((folder/name).exists() for name in TRAFFIC):
+        import fabric_benchmark
+        require(all((folder/name).is_file() for name in TRAFFIC) and recorded == "passed",
+                "partial project traffic evidence")
+        receipt = json.loads((folder/"traffic-result.json").read_text())
+        for key in ("project_id", "tested_sha", "source_config_sha256", "filelist_sha256",
+                    "workflow_run_id", "workflow_attempt"):
+            require(receipt.get(key) == result[key], "traffic identity mismatch: " + key)
+        raw = (folder/"axi-transactions.json").read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == receipt.get("capture_sha256"),
+                "project AXI digest mismatch")
+        capture = json.loads(raw)
+        measured = capture["run"]
+        require(measured.get("project_id") == pid and measured["commit"] == result["tested_sha"]
+                and measured["target"] == receipt["benchmark"]["scope"] == "supernoc-latency"
+                and measured["result"].get("passed") is True
+                and receipt["fabric"]["project_id"] == pid,
+                "project traffic source mismatch")
+        require(fabric_benchmark.validate(capture, receipt["benchmark"]) == receipt["proof"],
+                "project benchmark proof mismatch")
+        result["traffic"] = True
     return result
 
 
@@ -94,6 +116,10 @@ def publish(evidence, output, site_sha):
                 logs[name] = (relative / name).as_posix()
         record.update(logs=logs, current_source=(
             record["tested_sha"] == site_sha or record.get("equivalent_site_sha") == site_sha))
+        if record.get("traffic"):
+            record["traffic"] = relative.as_posix()
+            for name in TRAFFIC:
+                shutil.copyfile(file.parent/name, destination/name)
         records.setdefault(pid, []).append(record)
     return {pid: max(items, key=lambda r: (r["current_source"], r["run_id"], r["attempt"]))
             for pid, items in records.items()}

@@ -127,6 +127,7 @@ def projects(root: Path = ROOT) -> list[dict]:
                 "boot": soc.get("boot", {}),
                 "noc_profiles": noc_descriptions,
             },
+            "verification_scopes": soc.get("verification", {}).get("scopes", []),
             "address_map": soc["address_map"],
             "source_evidence": ("tracked_generated_source_not_simulation" if generated else
                                 "selected_compiled_CI_artifact_not_simulation"

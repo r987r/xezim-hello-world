@@ -123,9 +123,15 @@ class ThreeRegionProjectTest(unittest.TestCase):
                     [e["name"] for e in selected["endpoints"]],
                     ["ingress", "egress"])
                 self.assertEqual(selected["protocols"][0]["id_width"], 5)
-                self.assertEqual(selected["protocols"][1]["id_width"], 5)
                 own = profiles[src + "_local_data"]["config"]
                 peer = profiles[dst + "_local_data"]["config"]
+                # Each packed AXI assignment must agree with the actual
+                # chimney type, including managers behind a direct mesh.
+                self.assertEqual(selected["protocols"][1]["id_width"], cfg["buses"]["data"]["id_bits"])
+                self.assertEqual(own["protocols"][1]["id_width"], selected["protocols"][0]["id_width"])
+                self.assertEqual(peer["protocols"][0]["id_width"], selected["protocols"][1]["id_width"])
+                self.assertEqual(next(e for e in peer["endpoints"] if e["name"] == "from_" + src)
+                                 ["mgr_port_protocol"], ["axi_in"])
                 self.assertIn("to_" + dst,
                               [ep["name"] for ep in own["endpoints"]])
                 self.assertIn("from_" + src,
