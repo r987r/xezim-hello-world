@@ -42,6 +42,18 @@ def fixture_html(html: str) -> str:
         "run_sha": "f" * 40, "source_equivalence": "fixture_not_real_evidence",
     }
     row["end_to_end_cycles"]["read"] = stats
+    route = next(r for r in report["routes"] if r["id"] == row["route_id"])
+    common = {"fabric_scope": "synthetic_browser_fixture", "matches_site_source": True,
+              "operation": "read", "test_scope": "fixture-target", "source_sha": "f"*40,
+              "run_report": "fixture-only.html", "source_equivalence": "fixture"}
+    route["one_beat_stage_observations"] = [dict(
+        common, sample_count=3, clock_period_ps=10000, end_to_end=stats,
+        stage_metrics=[dict(kind="mesh", network=net, request_stats=stats,
+                            response_stats=stats, sum_stats=stats)
+                       for net in row["network_path"]] +
+                      [dict(kind="terminal_axi_service", sum_stats=stats)])]
+    route["one_beat_observations"] = [dict(
+        common, count=3, min_ps=40000, median_ps=55000, p95_ps=70000, simulator="fixture")]
     table["evidence_coverage"] = {
         "status": "synthetic_frontend_fixture_not_published",
         "current_measured_routes": 1, "current_stage_observations": 1,
@@ -86,6 +98,46 @@ def exercise(driver, require_measurement: bool) -> None:
                                     "#fabric-latency-table .metric-line")
         assert any(" / " in x.text and "n=" in x.text for x in rows), (
             "desktop Fabric table contains no actual numerical min/avg/max")
+    driver.find_element(By.ID, "fabric-expand").click()
+    driver.execute_script("""
+        const report=JSON.parse(document.querySelector('#fabric-data').textContent);
+        const plane=document.querySelector('#fabric-plane'),scope=document.querySelector('#fabric-scope');
+        function pick(el,value){el.value=value;el.dispatchEvent(new Event('change'))}
+        const original=scope.value;
+        for(const [name,table] of Object.entries(report.latency_scopes)){
+          pick(scope,name);
+          for(const key of ['data','config']){
+            pick(plane,key);
+            const rows=table.rows.filter(r=>r.route_id&&r.plane===key);
+            for(const view of ['#fabric-wide-view','#fabric-mobile-view']){
+              const boxes=document.querySelectorAll(view+' .fabric-steps');
+              if(boxes.length!==rows.length)throw Error('Missing timing rows '+view+' '+name+' '+key);
+              rows.forEach((row,i)=>{
+                const steps=boxes[i].querySelectorAll('.fabric-step');
+                if(steps.length!==3+2*row.network_path.length)throw Error('Wrong hop count '+row.route_id);
+                const value=steps[1].children[1].textContent;
+                if(Boolean(row.end_to_end_cycles.read)===(value==='unmeasured'))
+                  throw Error('Wrong request measurement scope '+row.route_id);
+                if(row.access==='R'&&steps[1].children[2].textContent!=='—')
+                  throw Error('Read-only route shows write timing');
+              });
+            }
+          }
+        }
+        pick(plane,'data');pick(scope,original);
+    """)
+    if require_measurement:
+        driver.execute_script("""
+          const report=JSON.parse(document.querySelector('#fabric-data').textContent);
+          const scope=document.querySelector('#fabric-scope').value;
+          const data=report.latency_scopes[scope].rows.filter(r=>r.plane==='data');
+          const i=data.findIndex(r=>r.route_id&&r.end_to_end_cycles.read);
+          if(i<0)throw Error('Missing measured data route');
+          document.querySelectorAll('#fabric-latency-table tbody tr:not(.fabric-step-row)')[i]
+            .querySelector('button').click();
+        """)
+        detail = driver.find_element(By.ID, "fabric-route").text
+        assert "View measured CI run" in detail and "Open original run report" in detail, detail
     for entry in driver.get_log("browser"):
         if entry.get("level") == "SEVERE":
             errors.append(entry.get("message"))
@@ -108,6 +160,8 @@ def exercise(driver, require_measurement: bool) -> None:
     for entry in driver.get_log("browser"):
         if entry.get("level") == "SEVERE":
             errors.append(entry.get("message"))
+    driver.find_element(By.ID, "fabric-expand").click()
+    assert driver.find_element(By.CSS_SELECTOR, "#fabric-mobile-routes .fabric-steps").is_displayed()
     assert not errors, "Fabric mobile JS exception: " + repr(errors)
 
 
