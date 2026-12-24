@@ -82,6 +82,8 @@ def validate(folder, project, run, artifact_name):
                 "project AXI digest mismatch")
         capture = json.loads(raw)
         measured = capture["run"]
+        seed = measured.get("seed")
+        require(type(seed) is int and 1 <= seed < 2**31, "invalid project simulator seed")
         require(measured.get("project_id") == pid and measured["commit"] == result["tested_sha"]
                 and measured["target"] == receipt["benchmark"]["scope"] == "supernoc-latency"
                 and measured["result"].get("passed") is True

@@ -98,6 +98,16 @@ class ProjectBootEvidenceTests(unittest.TestCase):
                     self.collect(Path(tmp), logs={**self.logs, **extra})
                 self.assertFalse(list(Path(tmp).rglob("verified-boot.json")))
 
+    def test_seed_must_match_the_project_runner_range(self):
+        for seed in (None, True, 0, -1, "17", 2**31):
+            raw = json.dumps({"run": {"seed": seed}})
+            receipt = dict(self.result, capture_sha256=sha256(raw.encode()).hexdigest())
+            logs = {**self.logs, "traffic-result.json": json.dumps(receipt),
+                    "axi-transactions.json": raw}
+            with self.subTest(seed=seed), TemporaryDirectory() as tmp:
+                with self.assertRaisesRegex(ValueError, "invalid project simulator seed"):
+                    self.collect(Path(tmp), logs=logs)
+
     def test_both_initiators_must_return_ordered_id_one(self):
         from project_traffic import validate_ordering
         spec = dict(monitors=["writer", "reader"], windows=[[64, "ddr"], [32, "sram"]])
