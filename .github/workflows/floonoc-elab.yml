@@ -38,6 +38,11 @@ on:
       - 'config/examples/**'
       - '.github/workflows/floonoc-elab.yml'
   workflow_dispatch:
+    inputs:
+      december_verilator:
+        description: Test the December 23 OSS CAD Suite within the normal runtime budget
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -55,14 +60,16 @@ jobs:
       - uses: ./.github/actions/setup-bender
         env:
           GH_TOKEN: ${{ github.token }}
+      - uses: ./.github/actions/setup-verilator
+        with:
+          use_distribution: ${{ !inputs.december_verilator }}
       - name: Install configuration and pinned upstream RTL dependencies
         run: |
           python3 -m pip install -r requirements.txt
           python3 tools/ip_fetch.py floonoc
           python3 -m pip install -e .tools/floonoc
-          python3 -m pip install 'cocotb==1.9.2' 'cocotbext-axi==0.1.24'
+          python3 -m pip install 'cocotb==1.9.2' 'cocotbext-axi==0.1.28'
           sudo apt-get update -qq
-          sudo apt-get install -y verilator
           verilator --version
       - name: Verify generated artifacts and configured native NoC contracts
         run: |
@@ -96,20 +103,7 @@ jobs:
             .tools/runs/verilator/**/memory-operations.json
           include-hidden-files: true
           if-no-files-found: warn
-      - name: Download the checksum-verified pinned Xezim release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          source toolchains/xezim.env
-          gh release download "$XEZIM_RELEASE_TAG" \
-            --repo "$GITHUB_REPOSITORY" \
-            --pattern "$XEZIM_ASSET_NAME" \
-            --pattern "$XEZIM_ASSET_NAME.sha256" --dir .tools/bin
-          (cd .tools/bin && sha256sum -c "$XEZIM_ASSET_NAME.sha256")
-          chmod +x ".tools/bin/$XEZIM_ASSET_NAME"
-          echo "XEZIM_BIN=$GITHUB_WORKSPACE/.tools/bin/$XEZIM_ASSET_NAME" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-xezim
       - name: Xezim structural compatibility probe (not a traffic result)
         continue-on-error: true
         timeout-minutes: 10

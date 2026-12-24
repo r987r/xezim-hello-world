@@ -33,6 +33,11 @@ on:
       - 'Bender.yml'
       - '.github/workflows/ddr4-fullchip.yml'
   workflow_dispatch:
+    inputs:
+      december_verilator:
+        description: Test the December 23 OSS CAD Suite within the normal runtime budget
+        type: boolean
+        default: false
 
 concurrency:
   group: ddr-b-fullchip-${{ github.event.pull_request.number || github.ref }}
@@ -53,6 +58,9 @@ jobs:
       - uses: ./.github/actions/setup-bender
         env:
           GH_TOKEN: ${{ github.token }}
+      - uses: ./.github/actions/setup-verilator
+        with:
+          use_distribution: ${{ !inputs.december_verilator }}
       - name: Install pinned CPU/DMA/NoC and DDR generator dependencies
         run: |
           set -euo pipefail
@@ -77,7 +85,7 @@ jobs:
           python3 -m pip install --no-deps -e .tools/litedram
           python3 -m pip install 'pythondata-misc-tapcfg==0.0.post517'
           sudo apt-get update -qq
-          sudo apt-get install -y verilator clang llvm lld
+          sudo apt-get install -y clang llvm lld
       - name: Verify baseline generator and CPU/DDR implementation Python syntax
         run: |
           set -euo pipefail

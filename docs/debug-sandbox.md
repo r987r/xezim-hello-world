@@ -118,7 +118,7 @@ iverilog -V | head -n 2
 ```
 
 CI's PCIe job on PR #232 used YosysHQ's
-`setup-oss-cad-suite@v4` **2026-11-10**, yielding Verilator **5.055 devel**.
+`setup-oss-cad-suite@v4` **2026-12-23**, yielding Verilator **5.055 devel**.
 The first Vercel VM installed Debian Verilator **5.032**: its FST trace runtime
 aborted inside `verilated_fst_c.cpp`, although the same RTL ran without FST.
 **Do not classify a 5.032 tracing assertion as PCIe RTL failure.** For waveform

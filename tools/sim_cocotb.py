@@ -10,11 +10,16 @@ import sys
 from xml.etree import ElementTree
 
 
+# Reduce native build time on large generated NoC translation units.
+# Keep Verilator's RTL options and the scoreboard visibility unchanged.
+NATIVE_OPT = 'OPT_FAST=-O0' if os.getenv('SOC_FAST_NATIVE_BUILD') == '1' else None
+
+
 def build_fingerprint(plan):
     # Include headers and simulator/options, not just the top file or mtime.
     digest = hashlib.sha256()
     digest.update(json.dumps([plan['sources'], plan['includes'], plan['defines'],
-                              plan['top'], ['--timing', '--assert', '-Wno-fatal']]).encode())
+                              plan['top'], NATIVE_OPT, ['--timing', '--assert', '-Wno-fatal']]).encode())
     sim = shutil.which('verilator')
     if not sim:
         raise ValueError('verilator missing from PATH')
@@ -49,6 +54,8 @@ def main(plan_file):
     else:
         stamp.unlink(missing_ok=True)
         defines = dict(d.split('=', 1) if '=' in d else (d, '1') for d in plan['defines'])
+        if NATIVE_OPT:
+            os.environ['MAKEFLAGS'] = (os.environ.get('MAKEFLAGS', '-j2') + ' ' + NATIVE_OPT).strip()
         runner.build(sources=plan['sources'], includes=plan['includes'], defines=defines,
                      build_args=['--timing', '--assert', '-Wno-fatal'],
                      hdl_toplevel=plan['top'], build_dir=build, always=True, waves=False,

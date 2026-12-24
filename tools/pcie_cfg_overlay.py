@@ -68,7 +68,7 @@ def overlay(source: str) -> str:
 );""", "wrapper port list")
     source = substitute_once(
         source,
-        "  //Ports\n",
+        "  pcie_config_handler #",
         """  // Source-qualified BAR0 overlay, not a duplicate Type-0 register bank.
   logic [31:0] bar0_rdl_read_data;
   logic [31:0] bar0_host_read_data;
@@ -89,8 +89,7 @@ def overlay(source: str) -> str:
       .bar0_probe_o(bar0_probe_o),
       .cfg_violation_o(bar0_cfg_violation_o)
   );
-  //Ports
-""", "config BAR instance")
+  pcie_config_handler #""", "config BAR instance")
     # Both original register and host handler have s_axil_rdata connections.
     # Rewrite ONLY the original handler; leave original RDL as raw source.
     block = source.split("  pcie_config_handler #", 1)

@@ -17,6 +17,11 @@ on:
       - 'tools/run_workspace.py'
       - '.github/workflows/ethernet-mvp.yml'
   workflow_dispatch:
+    inputs:
+      december_verilator:
+        description: Test the December 23 OSS CAD Suite within the normal runtime budget
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -103,6 +108,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: ./.github/actions/setup-verilator
+        with:
+          use_distribution: ${{ !inputs.december_verilator }}
       - name: Fetch pinned PULP AXI and FlooNoC RTL
         run: |
           python3 -m pip install -r requirements.txt
@@ -110,7 +118,7 @@ jobs:
           python3 tools/ip_fetch.py floonoc pulp_idma verilog_axi
           python3 -m pip install -e .tools/floonoc
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends verilator clang llvm lld
+          sudo apt-get install -y --no-install-recommends clang llvm lld
       - name: Resolve source-true chip Bender filelist and compile six-source AXI mux
         id: chip-boot-source
         run: |
@@ -178,6 +186,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: ./.github/actions/setup-verilator
+        with:
+          use_distribution: ${{ !inputs.december_verilator }}
       - name: Install pinned Ethernet/CPU/AXI/FlooNoC tools and VIPs
         run: |
           set -euo pipefail
@@ -187,7 +198,7 @@ jobs:
           python3 tools/ip_fetch.py floonoc pulp_idma verilog_axi picorv32 serv wb2axip
           python3 -m pip install -e .tools/floonoc
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends verilator iverilog clang llvm lld
+          sudo apt-get install -y --no-install-recommends iverilog clang llvm lld
       - name: Validate default and opt-in generated RTL contracts
         run: |
           set -euo pipefail
@@ -239,6 +250,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: ./.github/actions/setup-verilator
+        with:
+          use_distribution: ${{ !inputs.december_verilator }}
       - name: Install pinned RTL, simulation VIP and LLVM RV32I toolchain
         run: |
           set -euo pipefail
@@ -248,7 +262,7 @@ jobs:
           python3 tools/ip_fetch.py floonoc pulp_idma verilog_axi picorv32 serv wb2axip
           python3 -m pip install -e .tools/floonoc
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends verilator clang llvm lld
+          sudo apt-get install -y --no-install-recommends clang llvm lld
       - name: Verify RV32I CPU0 C flash image and Ethernet opt-in source truth
         run: |
           set -euo pipefail

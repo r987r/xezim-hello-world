@@ -6,10 +6,20 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from selective_verilator import restrict_vpi_visibility
-from warning_audit import assess
+from warning_audit import assess, compiler_baseline
 
 
 class DiagnosticGateTests(unittest.TestCase):
+    def test_inventory_requires_the_measured_compiler(self):
+        old = compiler_baseline("Verilator 5.020 2024-01-01")
+        new = compiler_baseline("Verilator 5.055 devel rev v5.054-687-gcb98c223d (mod)")
+        self.assertEqual((old["WIDTHEXPAND"], new["WIDTHEXPAND"]), (1709, 1705))
+        raw = "".join(f"%Warning-{key}: msg\n" * n for key, n in new.items())
+        self.assertEqual(assess(raw, new)["status"], "pass")
+        self.assertEqual(assess(raw, old)["status"], "fail")
+        with self.assertRaises(ValueError):
+            compiler_baseline("Verilator 5.055 devel rev unknown")
+
     def test_known_warning_inventory(self):
         raw = "%Warning-WIDTHEXPAND: a\n%Warning-WIDTHTRUNC: b\n"
         result = assess(raw, {"WIDTHEXPAND": 1, "WIDTHTRUNC": 1})

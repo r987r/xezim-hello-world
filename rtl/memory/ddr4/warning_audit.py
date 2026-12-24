@@ -19,6 +19,19 @@ PINNED_BASELINE = {
     "WIDTHTRUNC": 254,
     "CASEINCOMPLETE": 84,
 }
+# Measured on the same LiteDRAM profile in Actions run 51400200043.
+SNAPSHOT = "v5.054-687-gcb98c223d"
+SNAPSHOT_BASELINE = {**PINNED_BASELINE, "WIDTHEXPAND": 1705}
+
+
+def compiler_baseline(version: str) -> dict:
+    if version.startswith("Verilator 5.020 "):
+        return PINNED_BASELINE
+    if version.startswith("Verilator 5.055 devel rev ") and SNAPSHOT in version.split():
+        return SNAPSHOT_BASELINE
+    raise ValueError(f"Unreviewed DDR4 compiler: {version}")
+
+
 WARNING_RE = re.compile(r"%Warning-([A-Z][A-Z0-9_-]+):")
 ERROR_RE = re.compile(r"%Error(?:-[A-Z][A-Z0-9_-]+)?:")
 UNKNOWN_WARNING_RE = re.compile(r"%Warning(?!-[A-Z][A-Z0-9_-]+:)")
@@ -37,7 +50,8 @@ def assess(text: str, baseline: dict | None = None) -> dict:
     passed = bool(observed) and not errors and not unknown and not differences
     return {
         "status": "pass" if passed else "fail",
-        "baseline": "pinned-litedram-sim-verilator-5.020",
+        "baseline": ("pinned-litedram-sim-verilator-" + SNAPSHOT
+                     if expected == SNAPSHOT_BASELINE else "pinned-litedram-sim-verilator-5.020"),
         "observed": observed,
         "expected": expected,
         "total_warnings": sum(observed.values()),

@@ -58,7 +58,7 @@ Keep boot cold: CPU0 must really read ROM/flash, write **uninitialized**
 SRAM over its bus, release CPU1 via MMIO, and both CPUs must execute code
 from SRAM. Do not use $readmemh/backdoor SRAM preload in the cold-boot test.
 Do not reintroduce Xezim 0.11.3 SERV part-select shims: the issue was
-resolved in pinned Xezim 0.11.4 and the historical bug reproducer was removed from this SoC repo.
+resolved in Xezim 0.11.4 and the historical bug reproducer was removed from this SoC repo.
 
 ## Source of truth, generation, diagrams
 
@@ -196,7 +196,7 @@ normal RTL edits. Simulator releases are built separately in
 
 ## Two-simulator strategy
 
-Retain **both Xezim 0.11.4 and Verilator**, without a custom RTL clone.
+Retain **both Xezim 0.11.8 and Verilator**, without a custom RTL clone.
 The default `.github/workflows/dv-soc.yml` downloads checksum-verified
 Xezim and executes the existing CPU boot, SRAM and AXI crossbar
 transaction regressions. The independent
@@ -204,7 +204,7 @@ transaction regressions. The independent
 and its upstream Bender.lock dependency tree, then **elaborates the generated local/global meshes with Verilator**, then runs
 the connected super-NoC traffic and corruption checks. These are different
 verification gates from Xezim CPU/memory simulation; report them separately.
-**The selected generated NoC structural tops are also compiled with pinned Xezim 0.11.4** using
+**The selected generated NoC structural tops are also compiled with pinned Xezim 0.11.8** using
 `python3 tools/regress.py compatibility` and the *same upstream Bender
 filelist* as the Verilator elaboration gate. The runner discovers its
 tops from `gen/noc/floonoc/manifest.json` so a new subsystem scales

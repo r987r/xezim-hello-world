@@ -3,13 +3,22 @@
 This is a targeted integration note for future coding agents, not a request
 to reintroduce the old standalone Xezim port-slice reproducer.
 
+## Compiler selection
+
+The PCIe digital link and standalone DDR4 tests use the December 23, 2026
+OSS CAD Suite. Long CPU, NoC, project and combined regressions retain
+Ubuntu 24.04 Verilator 5.020 for their wall-clock budgets. Select
+`december_verilator` on manual runs to exercise the newer compiler with
+the same scoreboards and time limits. The Vercel debug bootstrap targets
+this opt-in configuration.
+
 ## Same source, two independent compilers
 
 The workflow [`floonoc-elab.yml`](../.github/workflows/floonoc-elab.yml)
 downloads **the pinned upstream FlooNoC commit and its Bender.lock**,
 compiles the selected generated local/global NoC structural tops via
 **Verilator 5.020**, and separately checks the **same generated tops
-and upstream file list** via the pinned **Xezim 0.11.4** binary.
+and upstream file list** via the pinned **Xezim 0.11.8** binary.
 Both simulator probes discover configured networks through the shared
 [YAML regression](regression.md): `python3 tools/regress.py compatibility`
 and `python3 tools/regress.py noc-verilator`.

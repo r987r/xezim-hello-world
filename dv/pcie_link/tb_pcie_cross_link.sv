@@ -121,6 +121,7 @@ module test #(
   // The genuine PCIe config path resides inside the original DLLP receiver.
   // Device prelink BAR signals enter it through PHY→DLL hierarchy. There is
   // NO second external config wrapper or host/device software backchannel.
+  wire ep_mem_rx_ready;
   wire [31:0] ep_rx_tlp_data;
   wire [3:0] ep_rx_tlp_keep;
   wire [4:0] ep_rx_tlp_user;
@@ -222,7 +223,6 @@ module test #(
     .m_tlp_axis_tuser(ep_rx_tlp_user), .m_tlp_axis_tready(ep_mem_rx_ready)
   );
 
-  wire ep_mem_rx_ready;
   // Legacy L0/BAR-only builds do not compile the connected NoC/bridge RTL.
   // The connected-memory job must opt in to the actual pinned sources.
 `ifdef PCIE_CONNECTED_MEM

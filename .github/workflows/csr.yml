@@ -88,14 +88,15 @@ jobs:
       - uses: ./.github/actions/setup-bender
         env:
           GH_TOKEN: ${{ github.token }}
+      - uses: ./.github/actions/setup-verilator
       - name: Install pinned CSR and cocotb/Verilator tools
         run: |
           python3 -m pip install -r requirements.txt -r csr/requirements.txt
           python3 tools/ip_fetch.py floonoc
           python3 -m pip install -e .tools/floonoc
-          python3 -m pip install 'cocotb==1.9.2' 'cocotbext-axi==0.1.24'
+          python3 -m pip install 'cocotb==1.9.2' 'cocotbext-axi==0.1.28'
           sudo apt-get update -qq
-          sudo apt-get install -y verilator clang llvm lld
+          sudo apt-get install -y clang llvm lld
       - name: Verify opt-in top generation and configuration
         run: |
           python3 -m unittest tests.test_full_chip_gen tests.test_regression -v

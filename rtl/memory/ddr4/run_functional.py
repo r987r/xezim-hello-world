@@ -21,7 +21,7 @@ from latency_report import configured_clock_period_ps, report_from_capture
 from dfi_probe_contract import write_control_file
 from dfi_latency_report import report_from_dfi
 from selective_verilator import run_selective
-from warning_audit import audit_file
+from warning_audit import audit_file, compiler_baseline
 from dfi_to_protocol import standalone_plan, convert, TARGET
 
 from tools.run_workspace import reserve_run, verify_artifact_inventory
@@ -156,7 +156,8 @@ def main() -> int:
         # -Wno-fatal permits pinned upstream warnings but never hides them.
         diagnostics = audit_file(
             output / "ddr4_simulation_compiler.log",
-            output / "ddr4_warning_audit.json")
+            output / "ddr4_warning_audit.json",
+            compiler_baseline(subprocess.check_output(["verilator", "--version"], text=True).strip()))
         print("DDR4 Verilator diagnostics: " +
               json.dumps({"warnings": diagnostics["observed"],
                           "errors": diagnostics["verilator_errors"],

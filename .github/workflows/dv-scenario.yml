@@ -52,6 +52,11 @@ on:
       - 'tests/test_scenario_plan.py'
       - '.github/workflows/dv-scenario.yml'
   workflow_dispatch:
+    inputs:
+      december_verilator:
+        description: Test the December 23 OSS CAD Suite within the normal runtime budget
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -130,15 +135,18 @@ jobs:
         env: {GH_TOKEN: "${{ github.token }}"}
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
+      - uses: ./.github/actions/setup-verilator
+        with:
+          use_distribution: ${{ !inputs.december_verilator }}
       - name: Install pinned real NoC/iDMA/C toolchains
         run: |
           python3 -m pip install -r requirements.txt
           python3 -m pip install -c toolchains/idma-constraints.txt 'mako==1.3.10' 'hjson==3.1.0' 'peakrdl>=1.5.0' 'peakrdl-rawheader>=0.2.8' 'peakrdl-cheader>=1.1.0'
           python3 tools/ip_fetch.py floonoc pulp_idma
           python3 -m pip install -e .tools/floonoc
-          python3 -m pip install 'cocotb==1.9.2' 'cocotbext-axi==0.1.24'
+          python3 -m pip install 'cocotb==1.9.2' 'cocotbext-axi==0.1.28'
           sudo apt-get update -qq
-          sudo apt-get install -y verilator clang llvm lld
+          sudo apt-get install -y clang llvm lld
       - name: Check source ABI, CPU C and generated platform
         run: |
           python3 -m unittest tests.test_scenario_plan tests.test_scenario_dma tests.test_scenario_cpu_plan_witness tests.test_scenario_cpu_action_trace tests.test_scenario_replay_audit tests.test_scenario_memory_trace tests.test_scenario_memory_finalization tests.test_cpu_dma_firmware tests.test_axi_event_sink -v
